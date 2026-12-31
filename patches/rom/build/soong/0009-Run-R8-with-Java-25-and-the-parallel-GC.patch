@@ -1,0 +1,60 @@
+Subject: [PATCH] Run R8 with Java 25 and the parallel GC
+
+R8 uses half of the CPU time of a build. With Java 25, which is already
+in the source, and the parallel garbage collector it needs about 25% less
+CPU time for services.jar, less memory, and writes the same files.
+
+All other tools stay on Java 21, they don't get faster.
+---
+diff --git a/java/config/config.go b/java/config/config.go
+index 4d037d2..2b339cd 100644
+--- a/java/config/config.go
++++ b/java/config/config.go
+@@ -161,6 +161,8 @@ func init() {
+ 	pctx.SourcePathVariableWithEnvOverride("JavacCmd",
+ 		"${JavaToolchain}/javac", "ALTERNATE_JAVAC")
+ 	pctx.SourcePathVariable("JavaCmd", "${JavaToolchain}/java")
++	pctx.SourcePathVariable("R8JavaToolchain", "prebuilts/jdk/jdk25/${hostPrebuiltTag}/bin")
++	pctx.SourcePathVariable("R8JavaCmd", "${R8JavaToolchain}/java")
+ 	pctx.SourcePathVariable("JarCmd", "${JavaToolchain}/jar")
+ 	pctx.SourcePathVariable("JavadocCmd", "${JavaToolchain}/javadoc")
+ 	pctx.SourcePathVariable("JlinkCmd", "${JavaToolchain}/jlink")
+diff --git a/java/dex.go b/java/dex.go
+index cc7e5d8..60f89c8 100644
+--- a/java/dex.go
++++ b/java/dex.go
+@@ -551,13 +551,14 @@ var d8r8, d8r8RE = pctx.MultiCommandRemoteStaticRules("d8r8",
+ // Only SystemUI has more code than that
+ var r8JitFlags = config.FastJitForSmallFiles("-J", "$in", 120*1000*1000)
+ 
++// It's the slowest part of a build. Java 25 and the parallel garbage collector make it faster.
+ var r8, r8RE = pctx.MultiCommandRemoteStaticRules("r8",
+ 	blueprint.RuleParams{
+ 		Command: `rm -rf "$outDir" && mkdir -p "$outDir" && ` +
+ 			`rm -f "$outDict" && rm -f "$outConfig" && rm -rf "${outUsageDir}" && ` +
+ 			`mkdir -p $$(dirname ${outUsage}) && ` +
+-			`PATH=${config.JavaToolchain}:$$PATH ` +
+-			`$r8Template${config.R8Cmd} ` + r8JitFlags + ` ${config.R8Flags} $r8Flags -injars $in --output $outDir ` +
++			`PATH=${config.R8JavaToolchain}:$$PATH ` +
++			`$r8Template${config.R8Cmd} -JXX:+UseParallelGC ` + r8JitFlags + ` ${config.R8Flags} $r8Flags -injars $in --output $outDir ` +
+ 			`--no-data-resources ` +
+ 			`-printmapping ${outDict} ` +
+ 			`-printconfiguration ${outConfig} ` +
+@@ -578,7 +579,7 @@ var r8, r8RE = pctx.MultiCommandRemoteStaticRules("r8",
+ 		CommandDeps: []string{
+ 			"${config.R8Cmd}",
+ 			"${config.R8Jar}",
+-			"${config.JavaCmd}",
++			"${config.R8JavaCmd}",
+ 			"${config.SoongZipCmd}",
+ 			"${config.MergeZipsCmd}",
+ 		},
+@@ -589,7 +590,7 @@ var r8, r8RE = pctx.MultiCommandRemoteStaticRules("r8",
+ 			Inputs:          []string{"$implicits", "${config.R8Jar}"},
+ 			OutputFiles:     []string{"${outDepfile}", "${outUsage}", "${outConfig}", "${outDict}", "${resourcesOutput}", "${outR8ArtProfile}"},
+ 			ExecStrategy:    "${config.RER8ExecStrategy}",
+-			ToolchainInputs: []string{"${config.JavaCmd}"},
++			ToolchainInputs: []string{"${config.R8JavaCmd}"},
+ 			Platform:        map[string]string{remoteexec.PoolKey: "${config.REJavaPool}"},
+ 		},
+ 		"$zipTemplate": &remoteexec.REParams{

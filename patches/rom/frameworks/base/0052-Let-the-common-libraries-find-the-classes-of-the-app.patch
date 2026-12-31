@@ -1,0 +1,162 @@
+Subject: [PATCH] Let the common libraries find the classes of the app
+
+Code in org.foxirom.common.apk has its own class loader, which doesn't know
+the app. Libraries like SavedStateHandle pass it on when they read the saved
+state, so a class of the app wouldn't be found. Parcel now looks into the
+app too, but only for this class loader.
+
+Resources.getIdentifier() with the name of the app also finds the resources
+of the common libraries, like when the app had its own copies.
+
+PasswordTextView in SystemUI uses a method and a field of its superclass which
+need the same class loader. The superclass is in the common libraries now.
+---
+diff --git a/core/java/android/app/ApplicationLoaders.java b/core/java/android/app/ApplicationLoaders.java
+index 493315329..413a50329 100644
+--- a/core/java/android/app/ApplicationLoaders.java
++++ b/core/java/android/app/ApplicationLoaders.java
+@@ -256,6 +256,31 @@ public class ApplicationLoaders {
+         return cached.loader;
+     }
+ 
++    /** Sets the cached lib which findClass() is for. Only the Zygote calls it. */
++    public void setCommonLibrary(String zip) {
++        mCommonLibraryLoader = getCachedNonBootclasspathSystemLib(zip);
++    }
++
++    /**
++     * Like Class.forName(name, false, loader), but code in the common library also finds the
++     * classes of the app. It passes its own class loader, for example to read the saved state of
++     * an app, and expects that it is the same one as in the app.
++     */
++    public static Class<?> findClass(String name, ClassLoader loader)
++            throws ClassNotFoundException {
++        try {
++            return Class.forName(name, false /* initialize */, loader);
++        } catch (ClassNotFoundException e) {
++            final Application app = loader == null
++                    || loader != gApplicationLoaders.mCommonLibraryLoader
++                    ? null : ActivityThread.currentApplication();
++            if (app == null) {
++                throw e;
++            }
++            return Class.forName(name, false /* initialize */, app.getClassLoader());
++        }
++    }
++
+     /**
+      * Returns lib cached with createAndCacheNonBootclasspathSystemClassLoader, whatever its
+      * dependencies are, or null.
+@@ -325,4 +350,7 @@ public class ApplicationLoaders {
+      * This is a map of zip to associated class loader.
+      */
+     private Map<String, CachedClassLoader> mSystemLibsCacheMap = null;
++
++    /** The class loader of the libraries which many system apps share, or null. */
++    private ClassLoader mCommonLibraryLoader = null;
+ }
+diff --git a/core/java/android/content/res/ResourcesImpl.java b/core/java/android/content/res/ResourcesImpl.java
+index 71e44208a..71443c538 100644
+--- a/core/java/android/content/res/ResourcesImpl.java
++++ b/core/java/android/content/res/ResourcesImpl.java
+@@ -88,6 +88,9 @@ import java.util.Locale;
+ public class ResourcesImpl {
+     static final String TAG = "Resources";
+ 
++    /** The libraries which many system apps share instead of having their own copies. */
++    private static final String COMMON_LIBRARY_PACKAGE = "org.foxirom.common";
++
+     private static final boolean DEBUG_LOAD = false;
+     private static final boolean DEBUG_CONFIG = false;
+ 
+@@ -344,7 +347,13 @@ public class ResourcesImpl {
+                 // Ignore
+             }
+         }
+-        return mAssets.getResourceIdentifier(name, defType, defPackage);
++        final int id = mAssets.getResourceIdentifier(name, defType, defPackage);
++        if (id == 0 && defPackage != null) {
++            // An app with the common libraries has their resources in another package, but expects
++            // them in its own one. It returns 0 for all other apps.
++            return mAssets.getResourceIdentifier(name, defType, COMMON_LIBRARY_PACKAGE);
++        }
++        return id;
+     }
+ 
+     @NonNull
+diff --git a/core/java/android/os/Parcel.java b/core/java/android/os/Parcel.java
+index ddb905096..b15347849 100644
+--- a/core/java/android/os/Parcel.java
++++ b/core/java/android/os/Parcel.java
+@@ -30,6 +30,7 @@ import android.annotation.Nullable;
+ import android.annotation.SuppressLint;
+ import android.annotation.TestApi;
+ import android.app.AppOpsManager;
++import android.app.ApplicationLoaders;
+ import android.app.compat.CompatChanges;
+ import android.compat.annotation.ChangeId;
+ import android.compat.annotation.EnabledSince;
+@@ -5386,8 +5387,7 @@ public final class Parcel {
+                     (loader == null ? getClass().getClassLoader() : loader);
+             // Avoid initializing the Parcelable class until we know it implements
+             // Parcelable and has the necessary CREATOR field. http://b/1171613.
+-            parcelableClass = Class.forName(name, false /* initialize */,
+-                    parcelableClassLoader);
++            parcelableClass = ApplicationLoaders.findClass(name, parcelableClassLoader);
+             if (!Parcelable.class.isAssignableFrom(parcelableClass)) {
+                 throw new BadParcelableException("Parcelable protocol requires subclassing "
+                         + "from Parcelable on class " + name);
+@@ -5549,7 +5549,7 @@ public final class Parcel {
+                 // If custom classloader is provided, resolve the type of serializable using the
+                 // name, then check the type before deserialization. As in this case we can resolve
+                 // the class the same way as ObjectInputStream, using the provided classloader.
+-                Class<?> cl = Class.forName(name, false, loader);
++                Class<?> cl = ApplicationLoaders.findClass(name, loader);
+                 if (!clazz.isAssignableFrom(cl)) {
+                     throw new BadTypeParcelableException("Serializable object "
+                             + cl.getName() + " is not a subclass of required class "
+@@ -5564,7 +5564,7 @@ public final class Parcel {
+                         throws IOException, ClassNotFoundException {
+                     // try the custom classloader if provided
+                     if (loader != null) {
+-                        Class<?> c = Class.forName(osClass.getName(), false, loader);
++                        Class<?> c = ApplicationLoaders.findClass(osClass.getName(), loader);
+                         return Objects.requireNonNull(c);
+                     }
+                     return super.resolveClass(osClass);
+diff --git a/core/java/com/android/internal/os/ZygoteInit.java b/core/java/com/android/internal/os/ZygoteInit.java
+index 5cbc198bd..4f7a0c13b 100644
+--- a/core/java/com/android/internal/os/ZygoteInit.java
++++ b/core/java/com/android/internal/os/ZygoteInit.java
+@@ -509,6 +509,7 @@ public class ZygoteInit {
+ 
+         ApplicationLoaders.getDefault().createAndCacheNonBootclasspathSystemClassLoaders(libs);
+         if (hasCommonLibrary) {
++            ApplicationLoaders.getDefault().setCommonLibrary(COMMON_LIBRARY);
+             preloadCommonLibraryClasses();
+         }
+     }
+diff --git a/packages/SystemUI/shared/keyguard/src/com/android/keyguard/BasePasswordTextView.java b/packages/SystemUI/shared/keyguard/src/com/android/keyguard/BasePasswordTextView.java
+index b1445df8a..25a001360 100644
+--- a/packages/SystemUI/shared/keyguard/src/com/android/keyguard/BasePasswordTextView.java
++++ b/packages/SystemUI/shared/keyguard/src/com/android/keyguard/BasePasswordTextView.java
+@@ -41,7 +41,8 @@ public abstract class BasePasswordTextView extends FrameLayout {
+     private UserActivityListener mUserActivityListener;
+     protected boolean mIsPinHinting;
+     protected PinShapeInput mPinShapeInput;
+-    protected boolean mShowPassword = true;
++    /** Public, because PasswordTextView has another class loader when apps share this library. */
++    public boolean mShowPassword = true;
+     protected boolean mUsePinShapes = false;
+     protected static final char DOT = '\u2022';
+ 
+@@ -179,7 +180,8 @@ public abstract class BasePasswordTextView extends FrameLayout {
+         }
+     }
+ 
+-    void sendAccessibilityEventTypeViewTextChanged(
++    /** Public like mShowPassword. */
++    public void sendAccessibilityEventTypeViewTextChanged(
+             CharSequence beforeText, int fromIndex, int removedCount, int addedCount) {
+         if (AccessibilityManager.getInstance(mContext).isEnabled()
+                 && shouldSendAccessibilityEvent()) {

@@ -1,0 +1,108 @@
+Subject: [PATCH] Let Play services take the permissions of FakeGSF
+
+FakeGSF only reserves the names. Play services (Google's or microG, checked by their signature) can be installed anyway
+and become the owner. FakeGSF gets them back when they are uninstalled.
+---
+diff --git a/core/java/com/android/internal/content/MicrogUtils.java b/core/java/com/android/internal/content/MicrogUtils.java
+index c0807edfc..f694b50f1 100644
+--- a/core/java/com/android/internal/content/MicrogUtils.java
++++ b/core/java/com/android/internal/content/MicrogUtils.java
+@@ -72,11 +72,22 @@ public final class MicrogUtils {
+      */
+     private static boolean isFakeGsf(@NonNull AndroidPackage pkg) {
+         SigningDetails signingDetails = pkg.getSigningDetails();
+-        return "com.google.android.gsf".equals(pkg.getPackageName())
++        return FAKE_GSF_PACKAGE_NAME.equals(pkg.getPackageName())
+                 && AndroidPackageLegacyUtils.isSystem(pkg)
+                 && signingDetails != null && !signingDetails.hasCertificate(FAKE_SIGNATURE);
+     }
+ 
++    public static final String FAKE_GSF_PACKAGE_NAME = "com.google.android.gsf";
++
++    /**
++     * Whether a package can take the permissions which another one has declared. FakeGSF only
++     * reserves the names of its permissions, until the user installs Play services.
++     */
++    public static boolean canTakePermissions(@Nullable AndroidPackage owner,
++            @NonNull AndroidPackage pkg) {
++        return owner != null && isFakeGsf(owner) && isPlayServices(pkg);
++    }
++
+     /**
+      * Returns the signature requested via the package's fake-signature metadata, or null if the
+      * package isn't microG signed or the requested signature isn't {@link #FAKE_SIGNATURE}.
+diff --git a/services/core/java/com/android/server/pm/InstallPackageHelper.java b/services/core/java/com/android/server/pm/InstallPackageHelper.java
+index a92389372..f6fa58021 100644
+--- a/services/core/java/com/android/server/pm/InstallPackageHelper.java
++++ b/services/core/java/com/android/server/pm/InstallPackageHelper.java
+@@ -164,6 +164,7 @@ import android.util.SparseIntArray;
+ 
+ import com.android.internal.annotations.GuardedBy;
+ import com.android.internal.content.F2fsUtils;
++import com.android.internal.content.MicrogUtils;
+ import com.android.internal.pm.parsing.PackageParser2;
+ import com.android.internal.pm.parsing.PackageParserException;
+ import com.android.internal.pm.parsing.pkg.AndroidPackageLegacyUtils;
+@@ -1996,8 +1997,13 @@ final class InstallPackageHelper {
+                 // Check whether the newly-scanned package wants to define an already-defined perm
+                 if (bp != null) {
+                     final String sourcePackageName = bp.getPackageName();
++                    final AndroidPackage sourcePackage;
++                    synchronized (mPm.mLock) {
++                        sourcePackage = mPm.mPackages.get(sourcePackageName);
++                    }
+ 
+-                    if (!doesSignatureMatchForPermissions(sourcePackageName, parsedPackage,
++                    if (!MicrogUtils.canTakePermissions(sourcePackage, parsedPackage)
++                            && !doesSignatureMatchForPermissions(sourcePackageName, parsedPackage,
+                             scanFlags)) {
+                         // If the owning package is the system itself, we log but allow
+                         // install to proceed; we fail the install on all other permission
+diff --git a/services/permission/java/com/android/server/permission/access/permission/AppIdPermissionPolicy.kt b/services/permission/java/com/android/server/permission/access/permission/AppIdPermissionPolicy.kt
+index 4abd3d6cc..35f3b4872 100644
+--- a/services/permission/java/com/android/server/permission/access/permission/AppIdPermissionPolicy.kt
++++ b/services/permission/java/com/android/server/permission/access/permission/AppIdPermissionPolicy.kt
+@@ -174,6 +174,12 @@ class AppIdPermissionPolicy : SchemePolicy() {
+ 
+         val changedPermissionNames = MutableIndexedSet<String>()
+         trimPermissions(packageName, changedPermissionNames)
++        // FakeGSF gets its permissions back when Play services are uninstalled.
++        newState.externalState.packageStates[MicrogUtils.FAKE_GSF_PACKAGE_NAME]?.let {
++            if (it.isSystem && it.androidPackage != null) {
++                addPermissions(it, changedPermissionNames)
++            }
++        }
+         if (appId in newState.externalState.appIdPackageNames) {
+             trimPermissionStates(appId)
+             // The removed package could be the reason why other packages sharing the same UID might
+@@ -507,8 +513,19 @@ class AppIdPermissionPolicy : SchemePolicy() {
+             if (oldPermission != null) {
+                 if (newPackageName != oldPermission.packageName) {
+                     val oldPackageName = oldPermission.packageName
++                    val oldPackage =
++                        newState.externalState.packageStates[oldPackageName]?.androidPackage
++                    if (
++                        oldPackage != null &&
++                            MicrogUtils.canTakePermissions(androidPackage, oldPackage)
++                    ) {
++                        // Play services keep the permissions which they took from FakeGSF.
++                        return@forEachIndexed
++                    }
++                    val canTakePermission =
++                        MicrogUtils.canTakePermissions(oldPackage, androidPackage)
+                     // Only allow system apps to redefine non-system permissions.
+-                    if (!packageState.isSystem) {
++                    if (!packageState.isSystem && !canTakePermission) {
+                         Slog.w(
+                             LOG_TAG,
+                             "Ignoring permission $permissionName declared in package" +
+@@ -518,7 +535,8 @@ class AppIdPermissionPolicy : SchemePolicy() {
+                         return@forEachIndexed
+                     }
+                     if (
+-                        oldPermission.isReconciled &&
++                        !canTakePermission &&
++                            oldPermission.isReconciled &&
+                             newState.externalState.packageStates[oldPackageName]?.isSystem == true
+                     ) {
+                         Slog.w(

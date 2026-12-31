@@ -1,0 +1,118 @@
+Subject: [PATCH] Use the Google name of PermissionController
+
+All vendors with Google apps ship it with this name. The code and the resources keep the old one.
+
+Without removing original-package, it would keep its old name after a dirty flash.
+---
+diff --git a/PermissionController/Android.bp b/PermissionController/Android.bp
+index 60fde09..19d8217 100644
+--- a/PermissionController/Android.bp
++++ b/PermissionController/Android.bp
+@@ -193,6 +193,7 @@ android_library {
+ 
+ android_app {
+     name: "PermissionController",
++    package_name: "com.google.android.permissioncontroller",
+     // Compiling against "module_current" would allow using non-APIs within the permission APEX
+     // boundaries, which may be unsafe because PermissionController is also shipped as a standalone
+     // artifact. See also b/209458854.
+diff --git a/PermissionController/AndroidManifest.xml b/PermissionController/AndroidManifest.xml
+index 7bd5699..c57eea7 100644
+--- a/PermissionController/AndroidManifest.xml
++++ b/PermissionController/AndroidManifest.xml
+@@ -8,8 +8,6 @@
+   android:versionName="33 system image"
+ >
+ 
+-    <original-package android:name="com.android.permissioncontroller" />
+-
+     <permission android:name="com.android.permissioncontroller.permission.MANAGE_ROLES_FROM_CONTROLLER"
+                 android:protectionLevel="signature" />
+ 
+diff --git a/SafetyCenter/Resources/res/raw-v37/safety_center_config.xml b/SafetyCenter/Resources/res/raw-v37/safety_center_config.xml
+index ff3b9b6..59de130 100644
+--- a/SafetyCenter/Resources/res/raw-v37/safety_center_config.xml
++++ b/SafetyCenter/Resources/res/raw-v37/safety_center_config.xml
+@@ -118,7 +118,7 @@
+             <!-- Optional -->
+             <dynamic-safety-source
+                 id="AndroidAppFunctionAccess"
+-                packageName="com.android.permissioncontroller"
++                packageName="com.google.android.permissioncontroller"
+                 profile="primary_profile_only"
+                 initialDisplayState="hidden"
+                 refreshOnPageOpenAllowed="false"
+@@ -126,7 +126,7 @@
+                 maxSeverityLevel="0"/>
+             <dynamic-safety-source
+                 id="AndroidPrivacyAppDataSharingUpdates"
+-                packageName="com.android.permissioncontroller"
++                packageName="com.google.android.permissioncontroller"
+                 profile="primary_profile_only"
+                 initialDisplayState="hidden"
+                 refreshOnPageOpenAllowed="true"
+@@ -141,25 +141,25 @@
+                 searchTerms="@com.android.safetycenter.resources:string/privacy_controls_search_terms"/>
+             <issue-only-safety-source
+                 id="AndroidAccessibility"
+-                packageName="com.android.permissioncontroller"
++                packageName="com.google.android.permissioncontroller"
+                 profile="all_profiles"
+                 notificationsAllowed="true"
+                 refreshOnPageOpenAllowed="true"/>
+             <issue-only-safety-source
+                 id="AndroidNotificationListener"
+-                packageName="com.android.permissioncontroller"
++                packageName="com.google.android.permissioncontroller"
+                 profile="primary_profile_only"
+                 notificationsAllowed="true"
+                 refreshOnPageOpenAllowed="true"/>
+             <issue-only-safety-source
+                 id="AndroidBackgroundLocation"
+-                packageName="com.android.permissioncontroller"
++                packageName="com.google.android.permissioncontroller"
+                 profile="all_profiles"
+                 notificationsAllowed="true"
+                 refreshOnPageOpenAllowed="true"/>
+             <issue-only-safety-source
+                 id="AndroidPermissionAutoRevoke"
+-                packageName="com.android.permissioncontroller"
++                packageName="com.google.android.permissioncontroller"
+                 profile="all_profiles"
+                 notificationsAllowed="true"
+                 refreshOnPageOpenAllowed="true"/>
+@@ -196,7 +196,7 @@
+             title="@com.android.safetycenter.resources:string/advanced_title">
+             <dynamic-safety-source
+                 id="AndroidWorkPolicyInfo"
+-                packageName="com.android.permissioncontroller"
++                packageName="com.google.android.permissioncontroller"
+                 profile="primary_profile_only"
+                 title="@com.android.safetycenter.resources:string/work_policy_title"
+                 initialDisplayState="hidden"
+diff --git a/permissions/com.android.permissioncontroller.xml b/permissions/com.android.permissioncontroller.xml
+index 546fbcf..2c7a0f0 100644
+--- a/permissions/com.android.permissioncontroller.xml
++++ b/permissions/com.android.permissioncontroller.xml
+@@ -15,7 +15,7 @@
+   ~ limitations under the License
+   -->
+ <permissions>
+-    <privapp-permissions package="com.android.permissioncontroller">
++    <privapp-permissions package="com.google.android.permissioncontroller">
+         <permission name="android.permission.CLEAR_APP_CACHE"/>
+         <permission name="android.permission.MANAGE_USERS"/>
+         <permission name="android.permission.OBSERVE_GRANT_REVOKE_PERMISSIONS"/>
+diff --git a/sysconfig/preinstalled-packages-com.android.permissioncontroller.xml b/sysconfig/preinstalled-packages-com.android.permissioncontroller.xml
+index 59a4f4e..76319ac 100644
+--- a/sysconfig/preinstalled-packages-com.android.permissioncontroller.xml
++++ b/sysconfig/preinstalled-packages-com.android.permissioncontroller.xml
+@@ -17,7 +17,7 @@
+   -->
+ 
+ <config>
+-    <install-in-user-type package="com.android.permissioncontroller">
++    <install-in-user-type package="com.google.android.permissioncontroller">
+         <install-in user-type="SYSTEM" />
+         <install-in user-type="FULL" />
+         <install-in user-type="PROFILE" />

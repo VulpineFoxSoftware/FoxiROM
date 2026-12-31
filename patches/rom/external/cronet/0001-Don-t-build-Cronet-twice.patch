@@ -1,0 +1,34 @@
+Subject: [PATCH] Don't build Cronet twice
+
+The second build was only used to find out which symbols of libcrypto_httpengine.so it needs.
+Export all of them instead, the library gets a bit larger.
+---
+diff --git a/stable/Android.extras.bp b/stable/Android.extras.bp
+index 5c9b671e1..d1d18d1f1 100644
+--- a/stable/Android.extras.bp
++++ b/stable/Android.extras.bp
+@@ -248,21 +248,10 @@ android_test {
+ // stripped version to ensure link-time integrity.
+ cc_genrule {
+     name: "stable_cronet_generate_libcronet_libcrypto_symbol_linker_script",
+-    srcs: [
+-        ":stable_cronet_components_cronet_android_cronet_against_unstripped_libcrypto",
+-        ":stable_cronet_libcrypto_unstripped",
+-    ],
+     out: ["intersection.ld"],
+-    tools: ["llvm-objdump"],
+-    tool_files: [
+-        "components/cronet/tools/symbols_map_generator/generate_version_script_from_symbols_intersection.py",
+-        "components/cronet/tools/utils.py",
+-    ],
+-    cmd: "python3 $(location components/cronet/tools/symbols_map_generator/generate_version_script_from_symbols_intersection.py) " +
+-         "--objdump $(location llvm-objdump) " +
+-         "--lib-undefined $(location :stable_cronet_components_cronet_android_cronet_against_unstripped_libcrypto) " +
+-         "--lib-defined $(location :stable_cronet_libcrypto_unstripped) " +
+-         "--out $(out)",
++    // FoxiROM: export everything. The generated list only makes libcrypto smaller, and needs
++    // a second build of the whole Cronet library.
++    cmd: "echo 'INTERSECTED_SYMBOLS { global: *; };' > $(out)",
+     apex_available: [
+         "com.android.tethering",
+     ],

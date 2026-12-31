@@ -1,0 +1,77 @@
+Subject: [PATCH] Show root in the main lists of permissions
+
+It was in "Additional permissions". With Google's version of this module it still is.
+---
+diff --git a/PermissionController/src/com/android/permissioncontroller/permission/data/CustomPermGroupNamesLiveData.kt b/PermissionController/src/com/android/permissioncontroller/permission/data/CustomPermGroupNamesLiveData.kt
+index 7574724..cbc5516 100644
+--- a/PermissionController/src/com/android/permissioncontroller/permission/data/CustomPermGroupNamesLiveData.kt
++++ b/PermissionController/src/com/android/permissioncontroller/permission/data/CustomPermGroupNamesLiveData.kt
+@@ -57,6 +57,7 @@ object CustomPermGroupNamesLiveData : SmartUpdateMediatorLiveData<List<String>>(
+                         if (
+                             groupNames.contains(permission.group) ||
+                                 platformGroupNames.contains(permission.group) ||
++                                permission.name == PermissionMapping.ROOT_PERMISSION ||
+                                 groupNames.contains(permission.name)
+                         ) {
+                             continue
+diff --git a/PermissionController/src/com/android/permissioncontroller/permission/data/StandardPermGroupNamesLiveData.kt b/PermissionController/src/com/android/permissioncontroller/permission/data/StandardPermGroupNamesLiveData.kt
+index a3b1799..b13cedd 100644
+--- a/PermissionController/src/com/android/permissioncontroller/permission/data/StandardPermGroupNamesLiveData.kt
++++ b/PermissionController/src/com/android/permissioncontroller/permission/data/StandardPermGroupNamesLiveData.kt
+@@ -23,6 +23,8 @@ import com.android.permissioncontroller.permission.utils.PermissionMapping
+ object StandardPermGroupNamesLiveData : LiveData<List<String>>() {
+ 
+     init {
+-        postValue(PermissionMapping.getPlatformPermissionGroups())
++        postValue(
++            PermissionMapping.getPlatformPermissionGroups() + PermissionMapping.ROOT_PERMISSION
++        )
+     }
+ }
+diff --git a/PermissionController/src/com/android/permissioncontroller/permission/ui/model/AppPermissionGroupsViewModel.kt b/PermissionController/src/com/android/permissioncontroller/permission/ui/model/AppPermissionGroupsViewModel.kt
+index ccd1946..fb8994e 100644
+--- a/PermissionController/src/com/android/permissioncontroller/permission/ui/model/AppPermissionGroupsViewModel.kt
++++ b/PermissionController/src/com/android/permissioncontroller/permission/ui/model/AppPermissionGroupsViewModel.kt
+@@ -226,8 +226,7 @@ class AppPermissionGroupsViewModel(
+                     }
+ 
+                 for (groupName in groups) {
+-                    val isSystem =
+-                        PermissionMapping.getPlatformPermissionGroups().contains(groupName)
++                    val isSystem = PermissionMapping.isInMainList(groupName)
+                     appPermGroupUiInfoLiveDatas[groupName]?.value?.let { uiInfo ->
+                         if (SdkLevel.isAtLeastT() && !uiInfo.shouldShow) {
+                             return@let
+@@ -288,8 +287,7 @@ class AppPermissionGroupsViewModel(
+ 
+                 packagePermsExternalDeviceLiveData.value?.forEach { externalDeviceGrantInfo ->
+                     val groupName = externalDeviceGrantInfo.groupName
+-                    val isSystem =
+-                        PermissionMapping.getPlatformPermissionGroups().contains(groupName)
++                    val isSystem = PermissionMapping.isInMainList(groupName)
+                     val persistentDeviceId = externalDeviceGrantInfo.persistentDeviceId
+                     when (externalDeviceGrantInfo.permGrantState) {
+                         PermGrantState.PERMS_ALLOWED -> {
+diff --git a/PermissionController/src/com/android/permissioncontroller/permission/utils/PermissionMapping.kt b/PermissionController/src/com/android/permissioncontroller/permission/utils/PermissionMapping.kt
+index f17ecf6..24cd9e7 100644
+--- a/PermissionController/src/com/android/permissioncontroller/permission/utils/PermissionMapping.kt
++++ b/PermissionController/src/com/android/permissioncontroller/permission/utils/PermissionMapping.kt
+@@ -301,6 +301,18 @@ object PermissionMapping {
+         return PLATFORM_PERMISSION_GROUPS.containsKey(name)
+     }
+ 
++    /**
++     * Root has no group, but it is too important for "Additional permissions". FoxiROM defines it in
++     * HiddenPermissions.kt.
++     */
++    const val ROOT_PERMISSION = "android.permission.ACCESS_SUPERUSER"
++
++    /** Whether a group belongs into the main lists, and not into "Additional permissions". */
++    @JvmStatic
++    fun isInMainList(name: String?): Boolean {
++        return name == ROOT_PERMISSION || isPlatformPermissionGroup(name)
++    }
++
+     /**
+      * Get the names of the platform permission groups.
+      *

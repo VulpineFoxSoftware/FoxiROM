@@ -1,0 +1,91 @@
+Subject: [PATCH] Don't let Kati stay on a slow CPU core
+
+When Kati starts, it pins itself to a random CPU core and the one next
+to it. On CPUs with fast and slow cores, like Intel's since the 12th
+generation, a slow one makes the Makefile analysis more than 50% slower.
+
+Lift that limit as soon as Kati has set it. The kernel then moves Kati to
+a fast core by itself.
+---
+diff --git a/ui/build/kati.go b/ui/build/kati.go
+index 6bd8e72..f767c40 100644
+--- a/ui/build/kati.go
++++ b/ui/build/kati.go
+@@ -230,6 +230,7 @@ func runKati(ctx Context, config Config, e *TraceEvent, extraSuffix string, args
+ 	envFunc(cmd.Environment)
+ 
+ 	cmd.StartOrFatal()
++	cmd.unpinKati()
+ 	// Set up the ToolStatus command line reader for Kati for a consistent UI
+ 	// for the user.
+ 	status.KatiReader(ctx.Status.StartTool(), pipe)
+diff --git a/ui/build/sandbox_darwin.go b/ui/build/sandbox_darwin.go
+index 43c5480..c66e4b7 100644
+--- a/ui/build/sandbox_darwin.go
++++ b/ui/build/sandbox_darwin.go
+@@ -61,3 +61,5 @@ func (c *Cmd) wrapSandbox() {
+ 		"-D", "DIST_DIR=" + distDir,
+ 	}, c.Args...)
+ }
++
++func (c *Cmd) unpinKati() {}
+diff --git a/ui/build/sandbox_linux.go b/ui/build/sandbox_linux.go
+index 441161d..b4f90c8 100644
+--- a/ui/build/sandbox_linux.go
++++ b/ui/build/sandbox_linux.go
+@@ -21,8 +21,12 @@ import (
+ 	"os/exec"
+ 	"os/user"
+ 	"path/filepath"
++	"strconv"
+ 	"strings"
+ 	"sync"
++	"syscall"
++	"time"
++	"unsafe"
+ )
+ 
+ type Sandbox struct {
+@@ -371,3 +375,42 @@ func (c *Cmd) wrapSandbox() {
+ 	}
+ 	c.Env = c.envForSandbox(&env)
+ }
++
++// unpinKati lets the kernel choose the CPU core for Kati again. When Kati starts, it pins itself to a
++// random one, and it is more than 50% slower on the small cores of a CPU which has two kinds of them.
++func (c *Cmd) unpinKati() {
++	affinity := func(call uintptr, pid int, cores *[128]uint64) bool {
++		_, _, errno := syscall.RawSyscall(call, uintptr(pid), unsafe.Sizeof(*cores), uintptr(unsafe.Pointer(cores)))
++		return errno == 0
++	}
++	var all [128]uint64
++	if !affinity(syscall.SYS_SCHED_GETAFFINITY, 0, &all) {
++		return
++	}
++
++	go func() {
++		// It takes a moment until Kati did that. Runs which don't need to do anything end before.
++		for try := 0; try < 50; try++ {
++			time.Sleep(100 * time.Millisecond)
++			// Kati is either the process itself, or a child of nsjail
++			pids := []string{strconv.Itoa(c.Process.Pid)}
++			children, _ := filepath.Glob("/proc/" + pids[0] + "/task/*/children")
++			for _, file := range children {
++				content, _ := os.ReadFile(file)
++				pids = append(pids, strings.Fields(string(content))...)
++			}
++			for _, p := range pids {
++				name, _ := os.ReadFile("/proc/" + p + "/comm")
++				pid, err := strconv.Atoi(p)
++				if err != nil || strings.TrimSpace(string(name)) != "ckati" {
++					continue
++				}
++				var cores [128]uint64
++				if affinity(syscall.SYS_SCHED_GETAFFINITY, pid, &cores) && cores != all {
++					affinity(syscall.SYS_SCHED_SETAFFINITY, pid, &all)
++					return
++				}
++			}
++		}
++	}()
++}

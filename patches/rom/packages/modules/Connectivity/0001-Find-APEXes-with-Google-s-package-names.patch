@@ -1,0 +1,23 @@
+Subject: [PATCH] Find APEXes with Google's package names
+
+The names were made from the one of the resources, which keep the name of AOSP because devices have overlays for them.
+---
+diff --git a/staticlibs/device/com/android/net/module/util/DeviceConfigUtils.java b/staticlibs/device/com/android/net/module/util/DeviceConfigUtils.java
+index d9528b9..c1a5dba 100644
+--- a/staticlibs/device/com/android/net/module/util/DeviceConfigUtils.java
++++ b/staticlibs/device/com/android/net/module/util/DeviceConfigUtils.java
+@@ -274,6 +274,14 @@ public final class DeviceConfigUtils {
+         try {
+             return packageManager.getPackageInfo(pkgPrefix + moduleName,
+                     PackageManager.MATCH_APEX).getLongVersionCode();
++        } catch (PackageManager.NameNotFoundException e) {
++            // fall through
++        }
++
++        // APEXes with the package names of Google, and the resources of AOSP
++        try {
++            return packageManager.getPackageInfo("com.google.android." + moduleName,
++                    PackageManager.MATCH_APEX).getLongVersionCode();
+         } catch (PackageManager.NameNotFoundException e) {
+             Log.d(TAG, "Device is using go modules");
+             // fall through

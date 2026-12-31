@@ -1,0 +1,58 @@
+Subject: [PATCH] Use EROFS for the system partitions
+
+system, system_ext and product can't be written anymore, not even by root.
+---
+diff --git a/BoardConfig-common.mk b/BoardConfig-common.mk
+index 3fdc89d..f218a7f 100644
+--- a/BoardConfig-common.mk
++++ b/BoardConfig-common.mk
+@@ -137,14 +137,14 @@ PRODUCT_FS_COMPRESSION := 1
+ BOARD_FLASH_BLOCK_SIZE := 4096
+ 
+ # system.img
+-BOARD_SYSTEMIMAGE_FILE_SYSTEM_TYPE := ext4
++BOARD_SYSTEMIMAGE_FILE_SYSTEM_TYPE := erofs
+ 
+ # product.img
+-BOARD_PRODUCTIMAGE_FILE_SYSTEM_TYPE := ext4
++BOARD_PRODUCTIMAGE_FILE_SYSTEM_TYPE := erofs
+ TARGET_COPY_OUT_PRODUCT := product
+ 
+ # system_ext.img
+-BOARD_SYSTEM_EXTIMAGE_FILE_SYSTEM_TYPE := ext4
++BOARD_SYSTEM_EXTIMAGE_FILE_SYSTEM_TYPE := erofs
+ TARGET_COPY_OUT_SYSTEM_EXT := system_ext
+ 
+ # vendor.img
+diff --git a/common.mk b/common.mk
+index edb1623..3feb473 100644
+--- a/common.mk
++++ b/common.mk
+@@ -21,7 +21,7 @@ TARGET_BOARD_PLATFORM := zumapro
+ AB_OTA_POSTINSTALL_CONFIG += \
+ 	RUN_POSTINSTALL_system=true \
+ 	POSTINSTALL_PATH_system=system/bin/otapreopt_script \
+-	FILESYSTEM_TYPE_system=ext4 \
++	FILESYSTEM_TYPE_system=erofs \
+ POSTINSTALL_OPTIONAL_system=true
+ 
+ PRODUCT_SOONG_NAMESPACES += \
+diff --git a/conf/fstab.ro.system b/conf/fstab.ro.system
+index 989604b..aca094f 100644
+--- a/conf/fstab.ro.system
++++ b/conf/fstab.ro.system
+@@ -4,11 +4,11 @@
+ # specify MF_CHECK, and must come before any filesystems that do specify MF_CHECK
+ #
+ #<src>                                                   <mnt_point>                 <type>  <mnt_flags and options>  <fs_mgr_flags>
+-system                                                   /system                     ext4    noatime,ro                       wait,slotselect,avb=vbmeta_system,logical,first_stage_mount,readahead_size_kb=128
++system                                                   /system                     erofs   ro                               wait,slotselect,avb=vbmeta_system,logical,first_stage_mount,readahead_size_kb=128
+ # During compliance testing, the previous line would fail (because GSI is ext4), and the next line would be used to mount GSI.
+ system                                                   /system                     ext4    noatime,ro                       wait,slotselect,avb=vbmeta_system,logical,first_stage_mount,readahead_size_kb=128
+ system_dlkm                                              /system_dlkm                ext4    noatime,ro                       wait,slotselect,avb=vbmeta_system,avb_keys=no_such_key,logical,first_stage_mount,readahead_size_kb=128
+-system_ext                                               /system_ext                 ext4    noatime,ro                       wait,slotselect,avb=vbmeta_system,logical,first_stage_mount,readahead_size_kb=128
+-product                                                  /product                    ext4    noatime,ro                       wait,slotselect,avb=vbmeta_system,logical,first_stage_mount,readahead_size_kb=128
++system_ext                                               /system_ext                 erofs   ro                               wait,slotselect,avb=vbmeta_system,logical,first_stage_mount,readahead_size_kb=128
++product                                                  /product                    erofs   ro                               wait,slotselect,avb=vbmeta_system,logical,first_stage_mount,readahead_size_kb=128
+ vendor                                                   /vendor                     ext4    noatime,ro                       wait,slotselect,avb=vbmeta_vendor,logical,first_stage_mount,readahead_size_kb=128
+ vendor_dlkm                                              /vendor_dlkm                ext4    noatime,ro                       wait,slotselect,avb=vbmeta,avb_keys=no_such_key,logical,first_stage_mount

@@ -1,0 +1,29 @@
+Subject: [PATCH] Round the corners of settings with two targets
+
+Entries with an arrow and a switch, like the SIM cards, had square corners next to other entries of the same group. All
+other entries have small round ones there (see BaseLayout).
+---
+diff --git a/packages/SettingsLib/Spa/spa/src/com/android/settingslib/spa/widget/preference/TwoTargetPreference.kt b/packages/SettingsLib/Spa/spa/src/com/android/settingslib/spa/widget/preference/TwoTargetPreference.kt
+index cfa3f7d00..07805e09f 100644
+--- a/packages/SettingsLib/Spa/spa/src/com/android/settingslib/spa/widget/preference/TwoTargetPreference.kt
++++ b/packages/SettingsLib/Spa/spa/src/com/android/settingslib/spa/widget/preference/TwoTargetPreference.kt
+@@ -32,6 +32,7 @@ import androidx.compose.ui.Alignment
+ import androidx.compose.ui.Modifier
+ import androidx.compose.ui.unit.dp
+ import com.android.settingslib.spa.framework.theme.SettingsDimension
++import com.android.settingslib.spa.framework.theme.SettingsShape
+ import com.android.settingslib.spa.framework.theme.SettingsOpacity.alphaForEnabled
+ import com.android.settingslib.spa.framework.theme.SettingsSpace
+ import com.android.settingslib.spa.framework.theme.divider
+@@ -52,7 +53,10 @@ internal fun TwoTargetPreference(
+             Modifier.fillMaxWidth()
+                 .then(
+                     if (isSpaExpressiveEnabled)
+-                        Modifier.background(MaterialTheme.colorScheme.surfaceBright)
++                        Modifier.background(
++                            color = MaterialTheme.colorScheme.surfaceBright,
++                            shape = SettingsShape.CornerExtraSmall2,
++                        )
+                     else Modifier
+                 )
+                 .padding(end = SettingsDimension.itemPaddingEnd),

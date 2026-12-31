@@ -1,0 +1,40 @@
+Subject: [PATCH] Ask before sending statistics to LineageOS
+
+The switch is off by default, and the page says what the statistics are good for.
+---
+diff --git a/app/src/main/java/org/lineageos/setupwizard/settings/LineageSettingsActivity.kt b/app/src/main/java/org/lineageos/setupwizard/settings/LineageSettingsActivity.kt
+index 4840285..864cd29 100644
+--- a/app/src/main/java/org/lineageos/setupwizard/settings/LineageSettingsActivity.kt
++++ b/app/src/main/java/org/lineageos/setupwizard/settings/LineageSettingsActivity.kt
+@@ -62,6 +62,8 @@ class LineageSettingsActivity : BaseSetupWizardActivity() {
+ 
+     private fun buildDescription(osName: String): CharSequence =
+         TextUtils.concat(
++            getString(R.string.foxirom_statistics_description),
++            "\n\n",
+             getString(
+                 R.string.services_full_description,
+                 getString(R.string.services_pp_explanation, osName),
+@@ -73,8 +75,8 @@ class LineageSettingsActivity : BaseSetupWizardActivity() {
+ 
+     private fun updateMetricsOption() {
+         val myPageBundle = SetupWizardApp.settingsBundle
+-        val metricsChecked =
+-            !myPageBundle.containsKey(KEY_SEND_METRICS) || myPageBundle.getBoolean(KEY_SEND_METRICS)
++        // Off until the user turns it on
++        val metricsChecked = myPageBundle.getBoolean(KEY_SEND_METRICS, false)
+         metricsItem.isChecked = metricsChecked
+         myPageBundle.putBoolean(KEY_SEND_METRICS, metricsChecked)
+     }
+diff --git a/app/src/main/res/values/foxi_strings.xml b/app/src/main/res/values/foxi_strings.xml
+index a1dd0c3..e926ae5 100644
+--- a/app/src/main/res/values/foxi_strings.xml
++++ b/app/src/main/res/values/foxi_strings.xml
+@@ -33,4 +33,7 @@
+     <string name="foxirom_component_uninstall_title">Uninstall <xliff:g id="app" example="Calendar">%1$s</xliff:g>?</string>
+     <string name="foxirom_component_uninstall_message">The data of this app will be deleted. You can install the app again at any time.</string>
+     <string name="foxirom_component_failed">That didn\'t work: <xliff:g id="error" example="Not enough storage">%1$s</xliff:g></string>
++
++    <!-- LineageOS features -->
++    <string name="foxirom_statistics_description">FoxiROM depends on the work of LineageOS\' device maintainers. If you turn on LineageOS statistics, the maintainer of your device sees that their work is appreciated. Please report bugs of FoxiROM in the FoxiROM repository, not to the LineageOS developers.</string>
+ </resources>

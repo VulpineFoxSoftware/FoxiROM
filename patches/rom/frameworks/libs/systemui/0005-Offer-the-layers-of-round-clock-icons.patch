@@ -1,0 +1,41 @@
+Subject: [PATCH] Offer the layers of round clock icons
+
+Belongs to the patch 0004. The launcher draws the background and the foreground itself while the
+user drags the icon.
+---
+diff --git a/iconloaderlib/src/com/android/launcher3/icons/ClockDrawableWrapper.kt b/iconloaderlib/src/com/android/launcher3/icons/ClockDrawableWrapper.kt
+index 9e1c50b..e023acf 100644
+--- a/iconloaderlib/src/com/android/launcher3/icons/ClockDrawableWrapper.kt
++++ b/iconloaderlib/src/com/android/launcher3/icons/ClockDrawableWrapper.kt
+@@ -28,6 +28,7 @@ import android.graphics.Shader
+ import android.graphics.Shader.TileMode.CLAMP
+ import android.graphics.drawable.AdaptiveIconDrawable
+ import android.graphics.drawable.Drawable
++import android.graphics.drawable.InsetDrawable
+ import android.graphics.drawable.LayerDrawable
+ import android.os.SystemClock
+ import android.util.Log
+@@ -82,6 +83,23 @@ private constructor(
+         )
+     }
+ 
++    /**
++     * The same icon with the scale of round icons, for places which draw the layers themselves,
++     * for example while the user drags the icon. Null if the icon stays the same, see
++     * [getDialScale].
++     */
++    fun getRoundIcon(): AdaptiveIconDrawable? {
++        val dialScale = (if (fillCircle) getDialScale() else null) ?: return null
++        return AdaptiveIconDrawable(
++            scaleLayer(background, dialScale.background),
++            scaleLayer(foreground, dialScale.hands),
++        )
++    }
++
++    /** A negative inset makes the layer larger. */
++    private fun scaleLayer(layer: Drawable?, scale: Float) =
++        layer?.let { InsetDrawable(it, (1 - scale) / 2) }
++
+     private fun createBackgroundShader(size: Int, scale: Float) =
+         BitmapShader(
+             BitmapRenderer.createHardwareBitmap(size, size) { drawBackground(it, size, scale) },

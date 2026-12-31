@@ -1,0 +1,12 @@
+# Only for org.foxirom.common. The build keeps all public and protected members of the classes which the apps
+# use (keep_only_used_classes in Android.bp), R8 removes the rest if nothing in this APK needs it.
+#
+# Add a rule here if an app uses a class in a way which the build can't see, for example with a name which it
+# puts together at runtime:
+# -keep class name.of.the.Class { public protected *; }
+#
+# Never add allowoptimization to such a rule. R8 can't see the apps, so it would make classes and methods final
+# when nothing in this APK overrides them, and the apps which do that would crash.
+
+# For reflection
+-keepattributes Signature,InnerClasses,EnclosingMethod

@@ -1,0 +1,151 @@
+Subject: [PATCH] Add icons to the Apps page
+
+Only the optional apps had one. The media module has none for its entry, so Settings adds it.
+---
+diff --git a/res/drawable/foxirom_ic_aspect_ratio.xml b/res/drawable/foxirom_ic_aspect_ratio.xml
+new file mode 100644
+index 0000000..889b338
+--- /dev/null
++++ b/res/drawable/foxirom_ic_aspect_ratio.xml
+@@ -0,0 +1,15 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++     SPDX-License-Identifier: Apache-2.0
++-->
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:tint="?android:attr/colorControlNormal"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:fillColor="@android:color/white"
++        android:fillType="evenOdd"
++        android:pathData="M4,4H20A2,2 0,0 1,22 6V18A2,2 0,0 1,20 20H4A2,2 0,0 1,2 18V6A2,2 0,0 1,4 4ZM4,6V18H20V6ZM13,8H18V13H16V10H13ZM6,11H8V14H11V16H6Z" />
++</vector>
+diff --git a/res/drawable/foxirom_ic_cloned_apps.xml b/res/drawable/foxirom_ic_cloned_apps.xml
+new file mode 100644
+index 0000000..d38f5c6
+--- /dev/null
++++ b/res/drawable/foxirom_ic_cloned_apps.xml
+@@ -0,0 +1,15 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++     SPDX-License-Identifier: Apache-2.0
++-->
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:tint="?android:attr/colorControlNormal"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:fillColor="@android:color/white"
++        android:fillType="evenOdd"
++        android:pathData="M9,2H20A2,2 0,0 1,22 4V15A2,2 0,0 1,20 17H9A2,2 0,0 1,7 15V4A2,2 0,0 1,9 2ZM9,4V15H20V4ZM2,7H4V20H17V22H4A2,2 0,0 1,2 20Z" />
++</vector>
+diff --git a/res/drawable/foxirom_ic_default_apps.xml b/res/drawable/foxirom_ic_default_apps.xml
+new file mode 100644
+index 0000000..5c7654b
+--- /dev/null
++++ b/res/drawable/foxirom_ic_default_apps.xml
+@@ -0,0 +1,15 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++     SPDX-License-Identifier: Apache-2.0
++-->
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:tint="?android:attr/colorControlNormal"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:fillColor="@android:color/white"
++        android:fillType="evenOdd"
++        android:pathData="M5,3H19A2,2 0,0 1,21 5V19A2,2 0,0 1,19 21H5A2,2 0,0 1,3 19V5A2,2 0,0 1,5 3ZM5,5V19H19V5ZM10.5,16.4L6.6,12.5L8,11.1L10.5,13.6L16,8.1L17.4,9.5Z" />
++</vector>
+diff --git a/res/xml/apps.xml b/res/xml/apps.xml
+index b687497..f19d13a 100644
+--- a/res/xml/apps.xml
++++ b/res/xml/apps.xml
+@@ -23,6 +23,7 @@
+ 
+     <Preference
+         android:key="all_app_infos"
++        android:icon="@drawable/ic_apps"
+         android:title="@string/all_apps"
+         android:summary="@string/summary_placeholder"
+         android:order="-999"
+@@ -56,12 +57,14 @@
+ 
+     <Preference
+         android:key="default_apps"
++        android:icon="@drawable/foxirom_ic_default_apps"
+         android:title="@string/app_default_dashboard_title"
+         android:order="-996"
+         settings:controller="com.android.settings.applications.DefaultAppsPreferenceController"/>
+ 
+     <Preference
+         android:key="cloned_apps"
++        android:icon="@drawable/foxirom_ic_cloned_apps"
+         android:title="@string/cloned_apps_dashboard_title"
+         android:summary="@string/summary_placeholder"
+         android:order="-995"
+@@ -81,6 +84,7 @@
+ 
+     <Preference
+         android:key="contacts_storage"
++        android:icon="@drawable/ic_person"
+         android:title="@string/contacts_storage_settings_title"
+         android:summary="@string/summary_placeholder"
+         android:order="13"
+@@ -91,6 +95,7 @@
+ 
+     <Preference
+         android:key="hibernated_apps"
++        android:icon="@drawable/ic_history"
+         android:title="@string/unused_apps"
+         android:summary="@string/summary_placeholder"
+         android:order="15"
+@@ -99,6 +104,7 @@
+ 
+     <Preference
+         android:key="app_battery_usage"
++        android:icon="@drawable/ic_battery_full"
+         android:order="17"
+         android:title="@string/app_battery_usage_title"
+         android:summary="@string/app_battery_usage_summary"
+@@ -111,6 +117,7 @@
+ 
+     <Preference
+         android:key="special_access"
++        android:icon="@drawable/ic_vpn_key"
+         android:fragment="com.android.settings.applications.specialaccess.SpecialAccessSettings"
+         android:title="@string/special_access"
+         android:order="20"/>
+@@ -123,6 +130,7 @@
+ 
+         <Preference
+             android:key="aspect_ratio_apps"
++            android:icon="@drawable/foxirom_ic_aspect_ratio"
+             android:title="@string/aspect_ratio_title"
+             android:summary="@string/summary_placeholder"
+             android:order="22"
+diff --git a/src/com/android/settings/dashboard/DashboardFeatureProviderImpl.java b/src/com/android/settings/dashboard/DashboardFeatureProviderImpl.java
+index 0b24bcb..69e5d6a 100644
+--- a/src/com/android/settings/dashboard/DashboardFeatureProviderImpl.java
++++ b/src/com/android/settings/dashboard/DashboardFeatureProviderImpl.java
+@@ -514,6 +514,12 @@ public class DashboardFeatureProviderImpl implements DashboardFeatureProvider {
+         // to get the style to tint the icon. Using mContext here won't get the correct style.
+         final Icon tileIcon = tile.getIcon(preference.getContext());
+         if (tileIcon == null) {
++            if (CategoryKey.CATEGORY_APPS.equals(tile.getCategory())) {
++                // All entries there have an icon. The one of the media module has none, and it
++                // can be Google's version of the module, so its icon has to be here.
++                preference.setIcon(tile.getComponentName().endsWith(".PhotoPickerSettingsActivity")
++                        ? R.drawable.ic_photo_library : R.drawable.ic_apps);
++            }
+             return;
+         }
+         setPreferenceIcon(preference, tile, forceRoundedIcon, tile.getPackageName(), tileIcon);

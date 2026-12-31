@@ -1,0 +1,25 @@
+Subject: [PATCH] Fix the check for the home app in VirtualDeviceManager
+
+It read the role with the permissions of the home app, which has none for that. So it only worked for the recents app.
+---
+diff --git a/services/companion/java/com/android/server/companion/virtual/VirtualDeviceManagerService.java b/services/companion/java/com/android/server/companion/virtual/VirtualDeviceManagerService.java
+index 81eb70ec7..d04bdf97d 100644
+--- a/services/companion/java/com/android/server/companion/virtual/VirtualDeviceManagerService.java
++++ b/services/companion/java/com/android/server/companion/virtual/VirtualDeviceManagerService.java
+@@ -543,7 +543,15 @@ public class VirtualDeviceManagerService extends SystemService implements Watchd
+             return;
+         }
+         final RoleManager roleManager = getContext().getSystemService(RoleManager.class);
+-        final List<String> homePackages = roleManager.getRoleHolders(RoleManager.ROLE_HOME);
++        final List<String> homePackages;
++        // The home app has no permission to read the role
++        final long identity = Binder.clearCallingIdentity();
++        try {
++            homePackages = roleManager.getRoleHoldersAsUser(RoleManager.ROLE_HOME,
++                    UserHandle.getUserHandleForUid(callingUid));
++        } finally {
++            Binder.restoreCallingIdentity(identity);
++        }
+         final String[] callerPackages =
+                 getContext().getPackageManager().getPackagesForUid(callingUid);
+         for (int i = 0; i < callerPackages.length; i++) {

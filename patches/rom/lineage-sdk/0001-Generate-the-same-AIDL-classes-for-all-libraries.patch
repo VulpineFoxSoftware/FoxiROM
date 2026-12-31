@@ -1,0 +1,20 @@
+Subject: [PATCH] Generate the same AIDL classes for all libraries
+
+org.lineageos.platform had the names of the transactions for traces,
+org.lineageos.platform.internal didn't. Some apps have the one, some the
+other. The common libraries can have only one of them.
+---
+diff --git a/Android.bp b/Android.bp
+index 1f7acb3..fc51ee1 100644
+--- a/Android.bp
++++ b/Android.bp
+@@ -78,6 +78,9 @@ java_defaults {
+     // Include aidl files from lineageos.app namespace as well as internal src aidl files
+     aidl: {
+         local_include_dirs: ["sdk/src/java"],
++        // The default is different for the libraries below, but apps have to get the same classes
++        // from all of them.
++        generate_traces: true,
+     },
+ 
+     srcs: [

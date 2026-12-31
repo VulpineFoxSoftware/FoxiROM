@@ -1,0 +1,70 @@
+Subject: [PATCH] Open the notifications without the proxy of SystemUI
+
+SystemUI only gives it to the recents app. If that is another launcher, swiping down on the home screen did
+nothing.
+---
+diff --git a/quickstep/AndroidManifest.xml b/quickstep/AndroidManifest.xml
+index e8d372c..c5d0ae4 100644
+--- a/quickstep/AndroidManifest.xml
++++ b/quickstep/AndroidManifest.xml
+@@ -47,6 +47,8 @@
+                      android:featureFlag="com.android.server.ui_latency_stats.ui_latency_stats_service" />
+     <uses-permission android:name="android.permission.SYSTEM_APPLICATION_OVERLAY" />
+     <uses-permission android:name="android.permission.EXECUTE_APP_FUNCTIONS_SYSTEM"/>
++    <!-- Opens the notifications if another launcher is the recents app -->
++    <uses-permission android:name="android.permission.EXPAND_STATUS_BAR"/>
+ 
+     <uses-permission android:name="android.permission.PERSONAL_CONTEXT_PUBLISH_HINTS"/>
+     <uses-permission android:name="android.permission.PERSONAL_CONTEXT_RECEIVE_INSIGHTS"/>
+diff --git a/quickstep/src/com/android/launcher3/uioverrides/touchcontrollers/StatusBarTouchController.java b/quickstep/src/com/android/launcher3/uioverrides/touchcontrollers/StatusBarTouchController.java
+index f69865e..42e90ce 100644
+--- a/quickstep/src/com/android/launcher3/uioverrides/touchcontrollers/StatusBarTouchController.java
++++ b/quickstep/src/com/android/launcher3/uioverrides/touchcontrollers/StatusBarTouchController.java
+@@ -24,6 +24,7 @@ import static com.android.launcher3.MotionEventsUtils.isTrackpadMultiFingerSwipe
+ import static com.android.launcher3.Utilities.shouldEnableMouseInteractionChanges;
+ import static com.android.launcher3.logging.StatsLogManager.LauncherEvent.LAUNCHER_SWIPE_DOWN_WORKSPACE_NOTISHADE_OPEN;
+ 
++import android.app.StatusBarManager;
+ import android.graphics.PointF;
+ import android.view.InputDevice;
+ import android.view.MotionEvent;
+@@ -46,11 +47,13 @@ import java.util.function.Supplier;
+  * forwarded in the order we received them, to ensure ACTION_DOWN and any velocity data is passed.
+  * <p>
+  * The controller only handles events if:
+- * - The System UI Proxy is active.
+  * - A provided `isEnabledCheck` supplier returns `true`.
+  * - There are no floating views disallowing status bar swipes.
+  * - For touch events (not trackpad scrolls or mouse input if specific features are enabled),
+  *   the initial touch occurs above the navigation bar area.
++ * <p>
++ * The System UI Proxy is only active if this launcher is the recents app. Without it the
++ * notifications don't follow the finger, they just open.
+  */
+ public class StatusBarTouchController implements TouchController {
+ 
+@@ -107,7 +110,14 @@ public class StatusBarTouchController implements TouchController {
+             float dx = ev.getX() - mDownEvent.x;
+             if (dy > mTouchSlop && dy > Math.abs(dx)) {
+                 if (!mEventDispatcher.hasConsumer()) {
+-                    mEventDispatcher.setConsumer(this::dispatchTouchEvent);
++                    if (mSystemUiProxy.isActive()) {
++                        mEventDispatcher.setConsumer(this::dispatchTouchEvent);
++                    } else {
++                        // Only once per gesture, the rest of it is ignored
++                        mEventDispatcher.setConsumer(event -> {});
++                        mLauncher.asContext().getSystemService(StatusBarManager.class)
++                                .expandNotificationsPanel();
++                    }
+                 }
+                 return true;
+             }
+@@ -157,6 +167,6 @@ public class StatusBarTouchController implements TouchController {
+         if (ev.getY() > (mLauncher.getDragLayer().getHeight() - dp.getInsets().bottom)) {
+             return false;
+         }
+-        return mSystemUiProxy.isActive();
++        return true;
+     }
+ }
+\ No newline at end of file

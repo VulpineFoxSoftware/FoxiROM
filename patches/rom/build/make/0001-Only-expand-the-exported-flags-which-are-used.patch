@@ -1,0 +1,22 @@
+Subject: [PATCH] Only expand the exported flags which are used
+
+Soong exports the include folders and flags of every library to Make, more
+than half of its 550 MB Makefile. Make expands all of them, but only the
+few modules which still have an Android.mk need any.
+
+Skip the libraries without such a user. The result is the same.
+---
+diff --git a/core/main.mk b/core/main.mk
+index 6461bf2..58ec25a 100644
+--- a/core/main.mk
++++ b/core/main.mk
+@@ -894,6 +894,9 @@ $(foreach export,$(EXPORTS_LIST), \
+   $(eval EXPORT_DEPS.$$(export) = $$(EXPORTS.$(export).DEPS) \
+     $(foreach dep,$(EXPORTS.$(export).REEXPORT),$$(EXPORT_DEPS.$(dep)))))
+ 
++# Only modules built by Make use them, and those are listed in USERS
++EXPORTS_LIST := $(foreach export,$(EXPORTS_LIST),$(if $(EXPORTS.$(export).USERS),$(export)))
++
+ # Converts the recursive variables to simple variables so that we don't have to
+ # evaluate them for every .o rule
+ $(foreach export,$(EXPORTS_LIST),$(eval EXPORTS.$$(export) := $$(strip $$(EXPORTS.$$(export)))))

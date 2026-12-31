@@ -1,0 +1,60 @@
+Subject: [PATCH] Show lists behind the navigation bar
+
+Lists of settings pages stopped at the top edge of the semi-transparent navigation bar. Only an entry which started above
+it was drawn behind it, so entries appeared suddenly.
+---
+diff --git a/packages/SettingsLib/SettingsTheme/src/com/android/settingslib/widget/EdgeToEdgeLayoutManager.kt b/packages/SettingsLib/SettingsTheme/src/com/android/settingslib/widget/EdgeToEdgeLayoutManager.kt
+new file mode 100644
+index 0000000..e81bfa9
+--- /dev/null
++++ b/packages/SettingsLib/SettingsTheme/src/com/android/settingslib/widget/EdgeToEdgeLayoutManager.kt
+@@ -0,0 +1,36 @@
++/*
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++package com.android.settingslib.widget
++
++import android.content.Context
++import androidx.core.view.ViewCompat
++import androidx.core.view.WindowInsetsCompat
++import androidx.recyclerview.widget.LinearLayoutManager
++import androidx.recyclerview.widget.RecyclerView
++
++/**
++ * For lists which end above the navigation bar, but aren't clipped there. The theme does that. Without this, an entry
++ * is only drawn behind the navigation bar if its top is still above it.
++ */
++class EdgeToEdgeLayoutManager(context: Context?) : LinearLayoutManager(context) {
++    private var list: RecyclerView? = null
++
++    override fun onAttachedToWindow(view: RecyclerView) {
++        super.onAttachedToWindow(view)
++        list = view
++    }
++
++    override fun onDetachedFromWindow(view: RecyclerView, recycler: RecyclerView.Recycler) {
++        list = null
++        super.onDetachedFromWindow(view, recycler)
++    }
++
++    override fun calculateExtraLayoutSpace(state: RecyclerView.State, extraLayoutSpace: IntArray) {
++        super.calculateExtraLayoutSpace(state, extraLayoutSpace)
++        val insets = list?.let(ViewCompat::getRootWindowInsets) ?: return
++        val bottom = insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom
++        extraLayoutSpace[1] = maxOf(extraLayoutSpace[1], bottom)
++    }
++}
+diff --git a/packages/SettingsLib/SettingsTheme/src/com/android/settingslib/widget/SettingsBasePreferenceFragment.kt b/packages/SettingsLib/SettingsTheme/src/com/android/settingslib/widget/SettingsBasePreferenceFragment.kt
+index 0a24267..56a3a5a 100644
+--- a/packages/SettingsLib/SettingsTheme/src/com/android/settingslib/widget/SettingsBasePreferenceFragment.kt
++++ b/packages/SettingsLib/SettingsTheme/src/com/android/settingslib/widget/SettingsBasePreferenceFragment.kt
+@@ -95,6 +95,8 @@ abstract class SettingsBasePreferenceFragment : PreferenceFragmentCompat() {
+         }
+     }
+ 
++    override fun onCreateLayoutManager(): RecyclerView.LayoutManager = EdgeToEdgeLayoutManager(context)
++
+     override fun onCreateAdapter(preferenceScreen: PreferenceScreen): RecyclerView.Adapter<*> {
+         if (SettingsThemeHelper.isExpressiveTheme(requireContext())) {
+             return SettingsPreferenceGroupAdapter(preferenceScreen, footerDataMap)

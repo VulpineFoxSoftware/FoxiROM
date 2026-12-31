@@ -1,0 +1,50 @@
+Subject: [PATCH] Don't crash the Pixel Launcher without Google's apps
+
+Some of its settings open a page of the Google app or Android System Intelligence, and it doesn't check if they are
+installed. Now it says that no app can do it.
+---
+diff --git a/core/java/android/app/Instrumentation.java b/core/java/android/app/Instrumentation.java
+index 7402ca5cf..2e1cb7d83 100644
+--- a/core/java/android/app/Instrumentation.java
++++ b/core/java/android/app/Instrumentation.java
+@@ -68,6 +68,7 @@ import android.view.MotionEvent;
+ import android.view.ViewConfiguration;
+ import android.view.Window;
+ import android.view.WindowManagerGlobal;
++import android.widget.Toast;
+ 
+ import com.android.internal.content.ReferrerIntent;
+ 
+@@ -2433,6 +2434,16 @@ public class Instrumentation {
+         mUiAutomation = ui;
+     }
+ 
++    /**
++     * Whether it's a settings page which the Pixel Launcher tries to open. Some are in apps by Google,
++     * like the Google app or Android System Intelligence. It doesn't check if they are installed, and
++     * crashes because of the exception.
++     */
++    private static boolean isSettingsPageOfPixelLauncher(Intent intent) {
++        return "com.google.android.apps.nexuslauncher".equals(ActivityThread.currentPackageName())
++                && intent.getAction() != null && intent.getAction().endsWith("_SETTINGS");
++    }
++
+     /** @hide */
+     @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.P, trackingBug = 115609023)
+     public static void checkStartActivityResult(int res, Object intent) {
+@@ -2445,6 +2456,15 @@ public class Instrumentation {
+ 
+         switch (res) {
+             case ActivityManager.START_INTENT_NOT_RESOLVED:
++                if (intent instanceof Intent
++                        && isSettingsPageOfPixelLauncher((Intent) intent)) {
++                    Log.w(TAG, "No app has this settings page: " + intent);
++                    Toast.makeText(ActivityThread.currentApplication(),
++                            com.android.internal.R.string.noApplications, Toast.LENGTH_SHORT)
++                            .show();
++                    return;
++                }
++                // fall through
+             case ActivityManager.START_CLASS_NOT_FOUND:
+                 if (intent instanceof Intent && ((Intent)intent).getComponent() != null)
+                     throw new ActivityNotFoundException(

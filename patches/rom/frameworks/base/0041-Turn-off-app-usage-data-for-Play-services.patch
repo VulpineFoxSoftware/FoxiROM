@@ -1,0 +1,124 @@
+Subject: [PATCH] Turn off app usage data for Play services
+
+Also for the Play Store. The user can turn it on in the settings.
+---
+diff --git a/services/core/java/com/android/server/foxirom/UsageAccessService.java b/services/core/java/com/android/server/foxirom/UsageAccessService.java
+new file mode 100644
+index 000000000..b3deba3fa
+--- /dev/null
++++ b/services/core/java/com/android/server/foxirom/UsageAccessService.java
+@@ -0,0 +1,90 @@
++/*
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++package com.android.server.foxirom;
++
++import android.annotation.NonNull;
++import android.app.AppOpsManager;
++import android.content.Context;
++import android.content.pm.PackageManagerInternal;
++import android.util.Slog;
++
++import com.android.internal.content.MicrogUtils;
++import com.android.server.LocalServices;
++import com.android.server.SystemService;
++import com.android.server.pm.UserManagerInternal;
++import com.android.server.pm.pkg.AndroidPackage;
++
++import java.util.List;
++
++/**
++ * Turns "App usage data" off for Play services and the Play Store when they are installed. They have
++ * the permission PACKAGE_USAGE_STATS, which would be enough to see how the user uses all apps.
++ * Without the permission they could crash, because some parts of Android then throw an exception.
++ * The user can change it in the settings, that is never overwritten.
++ */
++public final class UsageAccessService extends SystemService
++        implements PackageManagerInternal.PackageListObserver {
++    private static final String TAG = "UsageAccessService";
++
++    private static final List<String> PACKAGES =
++            List.of(MicrogUtils.SERVICES_PACKAGE_NAME, MicrogUtils.COMPANION_PACKAGE_NAME);
++
++    private PackageManagerInternal mPackages;
++
++    public UsageAccessService(@NonNull Context context) {
++        super(context);
++    }
++
++    @Override
++    public void onStart() {
++        mPackages = LocalServices.getService(PackageManagerInternal.class);
++    }
++
++    @Override
++    public void onBootPhase(int phase) {
++        // App ops are ready, but apps can't start yet
++        if (phase == PHASE_ACTIVITY_MANAGER_READY) {
++            mPackages.getPackageList(this);
++            PACKAGES.forEach(this::check);
++        }
++    }
++
++    @Override
++    public void onUserStarting(@NonNull TargetUser user) {
++        PACKAGES.forEach(this::check);
++    }
++
++    @Override
++    public void onPackageAdded(@NonNull String packageName, int uid) {
++        check(packageName);
++    }
++
++    @Override
++    public void onPackageChanged(@NonNull String packageName, int uid) {
++        check(packageName);
++    }
++
++    private void check(@NonNull String packageName) {
++        if (!PACKAGES.contains(packageName)) {
++            return;
++        }
++        final AndroidPackage pkg = mPackages.getPackage(packageName);
++        if (pkg == null || !MicrogUtils.isPlayServices(pkg)) {
++            // Others don't get the permission
++            return;
++        }
++        final AppOpsManager appOps = getContext().getSystemService(AppOpsManager.class);
++        for (int userId : LocalServices.getService(UserManagerInternal.class).getUserIds()) {
++            final int uid = mPackages.getPackageUid(packageName, 0, userId);
++            if (uid >= 0 && appOps.unsafeCheckOpRawNoThrow(AppOpsManager.OP_GET_USAGE_STATS, uid,
++                    packageName) == AppOpsManager.MODE_DEFAULT) {
++                Slog.i(TAG, "Turning app usage data off for " + packageName + ", user " + userId);
++                // Like the switch in the settings
++                appOps.setUidMode(AppOpsManager.OP_GET_USAGE_STATS, uid,
++                        AppOpsManager.MODE_IGNORED);
++            }
++        }
++    }
++}
+diff --git a/services/java/com/android/server/SystemServer.java b/services/java/com/android/server/SystemServer.java
+index 8e04c4a9d..c6048e299 100644
+--- a/services/java/com/android/server/SystemServer.java
++++ b/services/java/com/android/server/SystemServer.java
+@@ -183,6 +183,7 @@ import com.android.server.files.FileService;
+ import com.android.server.flags.FeatureFlagsService;
+ import com.android.server.foxirom.DefaultAppsService;
+ import com.android.server.foxirom.RootService;
++import com.android.server.foxirom.UsageAccessService;
+ import com.android.server.gpu.GpuService;
+ import com.android.server.grammaticalinflection.GrammaticalInflectionService;
+ import com.android.server.graphics.fonts.FontManagerService;
+@@ -3287,6 +3288,11 @@ public final class SystemServer implements Dumpable {
+         mSystemServiceManager.startService(DefaultAppsService.class);
+         t.traceEnd();
+ 
++        // Play services only see which apps are used if the user allows it
++        t.traceBegin("StartUsageAccessService");
++        mSystemServiceManager.startService(UsageAccessService.class);
++        t.traceEnd();
++
+         t.traceBegin("MakePackageManagerServiceReady");
+         mPackageManagerService.systemReady();
+         t.traceEnd();

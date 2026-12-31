@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+     SPDX-License-Identifier: Apache-2.0
+-->
+<!-- No INTERNET permission on purpose: it gets everything which the user types into the search -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.foxirom.search">
+
+    <uses-permission android:name="android.permission.ACCESS_SHORTCUTS" />
+    <!-- For the names of the apps -->
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+
+    <application
+        android:allowBackup="false"
+        android:label="FoxiROM search">
+
+        <!-- Only for the system, which decides who can search -->
+        <service
+            android:name=".SearchService"
+            android:exported="true"
+            android:permission="android.permission.MANAGE_SEARCH_UI">
+            <intent-filter>
+                <action android:name="android.service.search.SearchUiService" />
+            </intent-filter>
+        </service>
+
+        <!-- Every other search app is preferred, because of the priority. Without any, the settings of the
+             Pixel Launcher crash. -->
+        <activity
+            android:name=".GlobalSearchActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:theme="@android:style/Theme.NoDisplay">
+            <intent-filter android:priority="-1">
+                <action android:name="android.search.action.GLOBAL_SEARCH" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

@@ -1,0 +1,16 @@
+Subject: [PATCH] Let the settings read the version of FoxiROM
+
+The same rules as for the version of LineageOS.
+---
+diff --git a/common/private/property_contexts b/common/private/property_contexts
+index 312c9f9..22cdc34 100644
+--- a/common/private/property_contexts
++++ b/common/private/property_contexts
+@@ -19,6 +19,7 @@ ro.lineage.display.version             u:object_r:custom_version_prop:s0
+ ro.lineage.build.version               u:object_r:custom_version_prop:s0
+ ro.lineage.releasetype                 u:object_r:custom_version_prop:s0
+ ro.lineage.device                      u:object_r:custom_version_prop:s0
++ro.foxirom.version                     u:object_r:custom_version_prop:s0
+ 
+ # Display
+ ro.bootanim.set_orientation_logical_0  u:object_r:surfaceflinger_prop:s0 exact enum ORIENTATION_0 ORIENTATION_90 ORIENTATION_180 ORIENTATION_270

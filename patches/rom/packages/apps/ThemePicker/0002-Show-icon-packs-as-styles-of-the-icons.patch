@@ -1,0 +1,334 @@
+Subject: [PATCH] Show icon packs as styles of the icons
+
+The launcher says which ones there are, see its patch 0004. With other launchers nothing changes.
+---
+diff --git a/AndroidManifest.xml b/AndroidManifest.xml
+index 6c45fd9..e56c0a2 100755
+--- a/AndroidManifest.xml
++++ b/AndroidManifest.xml
+@@ -20,6 +20,8 @@
+     <uses-permission android:name="android.permission.SET_WALLPAPER"/>
+     <uses-permission android:name="android.permission.SET_WALLPAPER_DIM_AMOUNT" />
+     <uses-permission android:name="android.permission.UPDATE_THEME_SETTINGS" />
++    <!-- For the icons of the icon packs -->
++    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+ 
+     <queries>
+         <package android:name="android"/>
+diff --git a/src/com/android/customization/picker/icon/data/repository/ThemePickerIconStyleRepository.kt b/src/com/android/customization/picker/icon/data/repository/ThemePickerIconStyleRepository.kt
+index 2148c1b..ce4ed35 100644
+--- a/src/com/android/customization/picker/icon/data/repository/ThemePickerIconStyleRepository.kt
++++ b/src/com/android/customization/picker/icon/data/repository/ThemePickerIconStyleRepository.kt
+@@ -23,8 +23,10 @@ import android.database.ContentObserver
+ import android.net.Uri
+ import android.stats.style.StyleEnums.APP_ICON_STYLE_THEMED
+ import android.stats.style.StyleEnums.APP_ICON_STYLE_UNSPECIFIED
++import android.util.Log
+ import com.android.customization.module.CustomizationPreferences
+ import com.android.customization.module.logging.ThemesUserEventLoggerImpl.Companion.TIMEOUT
++import com.android.customization.picker.icon.shared.model.IconPackStyle
+ import com.android.customization.picker.icon.shared.model.IconStyle
+ import com.android.customization.picker.icon.shared.model.IconStyleModel
+ import com.android.customization.picker.icon.shared.model.ThemePickerIconStyle
+@@ -38,6 +40,7 @@ import com.android.wallpaper.util.PreviewUtils
+ import dagger.hilt.android.qualifiers.ApplicationContext
+ import javax.inject.Inject
+ import javax.inject.Singleton
++import kotlinx.coroutines.CoroutineDispatcher
+ import kotlinx.coroutines.CoroutineScope
+ import kotlinx.coroutines.DisposableHandle
+ import kotlinx.coroutines.ExperimentalCoroutinesApi
+@@ -45,10 +48,15 @@ import kotlinx.coroutines.channels.awaitClose
+ import kotlinx.coroutines.flow.Flow
+ import kotlinx.coroutines.flow.SharingStarted
+ import kotlinx.coroutines.flow.callbackFlow
++import kotlinx.coroutines.flow.combine
++import kotlinx.coroutines.flow.distinctUntilChanged
+ import kotlinx.coroutines.flow.first
+ import kotlinx.coroutines.flow.flatMapLatest
+ import kotlinx.coroutines.flow.flow
++import kotlinx.coroutines.flow.flowOf
++import kotlinx.coroutines.flow.flowOn
+ import kotlinx.coroutines.flow.map
++import kotlinx.coroutines.flow.shareIn
+ import kotlinx.coroutines.flow.stateIn
+ import kotlinx.coroutines.withTimeoutOrNull
+ 
+@@ -60,6 +68,7 @@ constructor(
+     @ApplicationContext private val appContext: Context,
+     private val contentResolver: ContentResolver,
+     @BackgroundDispatcher private val backgroundScope: CoroutineScope,
++    @BackgroundDispatcher private val backgroundDispatcher: CoroutineDispatcher,
+ ) : IconStyleRepository {
+     private val metadataKey = appContext.getString(R.string.themed_icon_metadata_key)
+     // TODO (b/424856247): test the retry logic for getting PreviewUtils
+@@ -119,26 +128,91 @@ constructor(
+                 initialValue = false,
+             )
+ 
++    private data class IconPack(val packageName: String, val title: String, val isSelected: Boolean)
++
++    /** The installed icon packs. Empty if the launcher doesn't support them. */
++    private val iconPacks: Flow<List<IconPack>> =
++        previewUtilsFlow
++            .flatMapLatest { previewUtils ->
++                if (previewUtils == null) return@flatMapLatest flowOf(emptyList())
++                val uri = previewUtils.getUri(ICON_PACK)
++                callbackFlow {
++                    val contentObserver =
++                        object : ContentObserver(null) {
++                            override fun onChange(selfChange: Boolean) {
++                                trySend(getIconPacks(uri))
++                            }
++                        }
++                    contentResolver.registerContentObserver(
++                        uri,
++                        /* notifyForDescendants= */ true,
++                        contentObserver,
++                    )
++                    trySend(getIconPacks(uri))
++                    awaitClose { contentResolver.unregisterContentObserver(contentObserver) }
++                }
++            }
++            .flowOn(backgroundDispatcher)
++            .shareIn(
++                scope = backgroundScope,
++                started = SharingStarted.WhileSubscribed(),
++                replay = 1,
++            )
++
++    private fun getIconPacks(uri: Uri): List<IconPack> =
++        try {
++            contentResolver.query(uri, null, null, null, null)?.use {
++                val packageName = it.getColumnIndexOrThrow(COL_ICON_PACK)
++                val title = it.getColumnIndexOrThrow(COL_ICON_PACK_TITLE)
++                val isSelected = it.getColumnIndexOrThrow(COL_IS_DEFAULT)
++                buildList {
++                    while (it.moveToNext()) {
++                        add(
++                            IconPack(
++                                it.getString(packageName),
++                                it.getString(title),
++                                it.getInt(isSelected) == ENABLED,
++                            )
++                        )
++                    }
++                }
++            }
++        } catch (e: RuntimeException) {
++            // It can be any launcher
++            Log.w(TAG, "Can't get the icon packs", e)
++            null
++        } ?: emptyList()
++
+     override val iconStyleModels: Flow<List<IconStyleModel>> =
+-        isCustomizationAvailable.map { isThemedIconAvailable ->
++        combine(
++            isCustomizationAvailable,
++            // The list stays the same when another one is selected
++            iconPacks.map { packs -> packs.map { it.copy(isSelected = false) } }.distinctUntilChanged(),
++        ) { isThemedIconAvailable, packs ->
+             ThemePickerIconStyle.entries
+                 .toList()
+                 // Filter entries if themed icon is not available
+                 .filter { isThemedIconAvailable || it != ThemePickerIconStyle.MONOCHROME }
+-                .map { it.toIconStyleModel() }
++                .map { it.toIconStyleModel() } +
++                packs
++                    .sortedBy { it.title.lowercase() }
++                    .map { IconStyleModel(IconPackStyle(it.packageName), Text.Loaded(it.title)) }
+         }
+ 
+     private fun IconStyle.toIconStyleModel(): IconStyleModel {
+         return IconStyleModel(iconStyle = this, name = Text.Resource(nameResId))
+     }
+ 
+-    override val selectedIconStyle =
+-        isThemedIconActivated.map {
+-            when (it) {
+-                true -> ThemePickerIconStyle.MONOCHROME
+-                false -> ThemePickerIconStyle.DEFAULT
++    override val selectedIconStyle: Flow<IconStyle> =
++        combine(isThemedIconActivated, iconPacks) { isThemed, packs ->
++                val pack = packs.find { it.isSelected }
++                when {
++                    pack != null -> IconPackStyle(pack.packageName)
++                    isThemed -> ThemePickerIconStyle.MONOCHROME
++                    else -> ThemePickerIconStyle.DEFAULT
++                }
+             }
+-        }
++            .distinctUntilChanged()
+ 
+     private fun getThemedIconEnabled(uri: Uri): Boolean {
+         val cursor =
+@@ -196,19 +270,24 @@ constructor(
+     }
+ 
+     override suspend fun setIconStyle(iconStyle: IconStyle): Boolean {
+-        previewUtilsFlow.first()?.let {
++        val previewUtils = previewUtilsFlow.first() ?: return false
++        fun setIconPack(packageName: String): Boolean {
+             val values = ContentValues()
+-            values.put(COL_ICON_THEMED_VALUE, iconStyle == ThemePickerIconStyle.MONOCHROME)
+-            val rowsUpdated =
+-                contentResolver.update(
+-                    it.getUri(ICON_THEMED),
+-                    values,
+-                    /* where= */ null,
+-                    /* selectionArgs= */ null,
+-                )
+-            return rowsUpdated > 0
++            values.put(COL_ICON_PACK, packageName)
++            return contentResolver.update(previewUtils.getUri(ICON_PACK), values, null, null) > 0
++        }
++        fun setThemed(isThemed: Boolean): Boolean {
++            val values = ContentValues()
++            values.put(COL_ICON_THEMED_VALUE, isThemed)
++            return contentResolver.update(previewUtils.getUri(ICON_THEMED), values, null, null) > 0
++        }
++        // selectedIconStyle prefers the icon pack. With this order, it changes only once.
++        if (iconStyle is IconPackStyle) {
++            return setIconPack(iconStyle.packageName) && setThemed(false)
+         }
+-        return false
++        val hasIconPack = iconPacks.first().any { it.isSelected }
++        return setThemed(iconStyle == ThemePickerIconStyle.MONOCHROME) &&
++            (!hasIconPack || setIconPack(""))
+     }
+ 
+     override suspend fun getIconStyleForLogging(): Int {
+@@ -272,6 +351,12 @@ constructor(
+         const val ICON_THEMED = "icon_themed"
+         const val SET_ICON_THEMED = "set_icon_themed"
+         const val COL_ICON_THEMED_VALUE = "boolean_value"
++        // For the list of icon packs, and to use one of them
++        const val ICON_PACK = "icon_pack"
++        const val COL_ICON_PACK = "icon_pack"
++        private const val COL_ICON_PACK_TITLE = "icon_pack_title"
++        private const val COL_IS_DEFAULT = "is_default"
++        private const val TAG = "ThemePickerIconStyleRepository"
+         // String for building uri when querying and updating the boolean to hide the app names
+         private const val HIDE_APP_LABELS = "workspace_items_label_hidden"
+         // Key for applying the boolean to hide the app names on the home screen, to the system
+diff --git a/src/com/android/customization/picker/icon/shared/model/IconPackStyle.kt b/src/com/android/customization/picker/icon/shared/model/IconPackStyle.kt
+new file mode 100644
+index 0000000..2786a68
+--- /dev/null
++++ b/src/com/android/customization/picker/icon/shared/model/IconPackStyle.kt
+@@ -0,0 +1,14 @@
++/*
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++package com.android.customization.picker.icon.shared.model
++
++import android.stats.style.StyleEnums.APP_ICON_STYLE_UNSPECIFIED
++import com.android.themepicker.R
++
++/** An icon pack which the launcher can use. Its name is in the [IconStyleModel]. */
++data class IconPackStyle(val packageName: String) : IconStyle {
++    override val nameResId = R.string.app_icons_style
++    override val loggingId = APP_ICON_STYLE_UNSPECIFIED
++}
+diff --git a/src/com/android/customization/picker/icon/ui/util/ThemePickerIconStyleViewUtil.kt b/src/com/android/customization/picker/icon/ui/util/ThemePickerIconStyleViewUtil.kt
+index 26a08b0..9e9961e 100644
+--- a/src/com/android/customization/picker/icon/ui/util/ThemePickerIconStyleViewUtil.kt
++++ b/src/com/android/customization/picker/icon/ui/util/ThemePickerIconStyleViewUtil.kt
+@@ -22,6 +22,7 @@ import android.view.View
+ import android.widget.ImageView
+ import androidx.lifecycle.LifecycleOwner
+ import androidx.recyclerview.widget.RecyclerView
++import com.android.customization.picker.icon.shared.model.IconPackStyle
+ import com.android.customization.picker.icon.shared.model.IconStyle
+ import com.android.customization.picker.icon.shared.model.IconStyleModel
+ import com.android.customization.picker.icon.shared.model.ThemePickerIconStyle
+@@ -111,6 +112,18 @@ constructor(@ApplicationContext private val context: Context) : IconStyleViewUti
+     }
+ 
+     override fun getIcon(iconStyleModel: IconStyleModel?, shapePath: String?): Icon {
++        val iconPack = iconStyleModel?.iconStyle as? IconPackStyle
++        val iconPackIcon =
++            iconPack?.let { ShapeIconViewBinder.loadAppIcon(context, it.packageName) }
++        if (iconPackIcon != null) {
++            return Icon.Loaded(
++                drawable =
++                    if (iconPackIcon is AdaptiveIconDrawable) {
++                        ShapeTileDrawable(context = context, path = shapePath, icon = iconPackIcon)
++                    } else iconPackIcon,
++                contentDescription = null,
++            )
++        }
+         val appIconDrawable = ShapeIconViewBinder.loadPreviewAppIcon(context)
+         return Icon.Loaded(
+             drawable =
+diff --git a/src/com/android/customization/picker/icon/ui/viewmodel/AppIconPickerViewModel.kt b/src/com/android/customization/picker/icon/ui/viewmodel/AppIconPickerViewModel.kt
+index a740372..9538c9c 100644
+--- a/src/com/android/customization/picker/icon/ui/viewmodel/AppIconPickerViewModel.kt
++++ b/src/com/android/customization/picker/icon/ui/viewmodel/AppIconPickerViewModel.kt
+@@ -21,6 +21,7 @@ import android.util.Log
+ import com.android.customization.model.grid.ShapeOptionModel
+ import com.android.customization.module.logging.ThemesUserEventLogger
+ import com.android.customization.picker.icon.domain.interactor.AppIconInteractor
++import com.android.customization.picker.icon.shared.model.IconPackStyle
+ import com.android.customization.picker.icon.shared.model.IconStyle
+ import com.android.customization.picker.icon.shared.model.IconStyleModel
+ import com.android.themepicker.R
+@@ -310,10 +311,7 @@ constructor(
+                 if (isShapeOptionsAvailable) selectedShape.text.asString(applicationContext) else ""
+             val selectedIconStyleModel = iconStylesModels.find { it.iconStyle == selectedIconStyle }
+             val appIconThemeString =
+-                if (isIconStyleAvailable)
+-                    selectedIconStyleModel?.iconStyle?.nameResId?.let {
+-                        applicationContext.getString(it)
+-                    }
++                if (isIconStyleAvailable) selectedIconStyleModel?.name?.asString(applicationContext)
+                 else null
+             AppIconPickerSummaryViewModel2(
+                 description =
+@@ -522,7 +520,12 @@ constructor(
+                 )
+         val text = iconStyleModel.name
+         return OptionItemViewModel2(
+-            key = MutableStateFlow(text.asString(applicationContext)),
++            key =
++                MutableStateFlow(
++                    // Icon packs can have the same name
++                    (iconStyleModel.iconStyle as? IconPackStyle)?.packageName
++                        ?: text.asString(applicationContext)
++                ),
+             payload = iconStyleModel,
+             text = text,
+             isSelected = isSelected,
+diff --git a/src/com/android/wallpaper/picker/common/preview/ui/binder/ThemePickerWorkspaceCallbackBinder.kt b/src/com/android/wallpaper/picker/common/preview/ui/binder/ThemePickerWorkspaceCallbackBinder.kt
+index 1405693..cdb6289 100644
+--- a/src/com/android/wallpaper/picker/common/preview/ui/binder/ThemePickerWorkspaceCallbackBinder.kt
++++ b/src/com/android/wallpaper/picker/common/preview/ui/binder/ThemePickerWorkspaceCallbackBinder.kt
+@@ -30,6 +30,9 @@ import com.android.customization.model.grid.DefaultShapeGridManager.Companion.CO
+ import com.android.customization.model.grid.DefaultShapeGridManager.Companion.COL_SHAPE_KEY
+ import com.android.customization.picker.clock.ui.view.ClockViewFactory
+ import com.android.customization.picker.color.data.util.MaterialColorsGenerator
++import com.android.customization.picker.icon.data.repository.ThemePickerIconStyleRepository.Companion.COL_ICON_PACK
++import com.android.customization.picker.icon.data.repository.ThemePickerIconStyleRepository.Companion.ICON_PACK
++import com.android.customization.picker.icon.shared.model.IconPackStyle
+ import com.android.customization.picker.icon.shared.model.ThemePickerIconStyle
+ import com.android.systemui.shared.keyguard.shared.model.KeyguardQuickAffordanceSlots.SLOT_ID_BOTTOM_END
+ import com.android.systemui.shared.keyguard.shared.model.KeyguardQuickAffordanceSlots.SLOT_ID_BOTTOM_START
+@@ -326,6 +329,17 @@ constructor(
+                                                 )
+                                             },
+                                         )
++                                        safeSendMessage(
++                                            workspaceCallback,
++                                            MESSAGE_ID_UPDATE_COMMAND,
++                                            Bundle().apply {
++                                                putString(KEY_UPDATE_METHOD, "/$ICON_PACK")
++                                                putString(
++                                                    COL_ICON_PACK,
++                                                    (it as? IconPackStyle)?.packageName.orEmpty(),
++                                                )
++                                            },
++                                        )
+                                     }
+                                 }
+                             } else {

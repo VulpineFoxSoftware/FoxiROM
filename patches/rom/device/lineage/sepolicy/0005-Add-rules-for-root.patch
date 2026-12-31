@@ -1,0 +1,137 @@
+Subject: [PATCH] Add rules for root
+
+Commands which run as root are in the domain su, the only permissive one. Only the su program can use the socket.
+---
+diff --git a/common/private/file_contexts b/common/private/file_contexts
+index c9c6899..b0a12cc 100644
+--- a/common/private/file_contexts
++++ b/common/private/file_contexts
+@@ -16,3 +16,7 @@
+ 
+ # Rules for Play services: a label which only system_server reads, like for mac_permissions.xml
+ /(product|system/product)/etc/permissions/play-services\.xml   u:object_r:mac_perms_file:s0
++
++# Root for adb and apps
++/system/xbin/foxirom_sud        u:object_r:foxirom_sud_exec:s0
++/mnt/product/foxirom_su         u:object_r:foxirom_su_socket:s0
+diff --git a/common/private/service_contexts b/common/private/service_contexts
+index 74d947f..1ec9942 100644
+--- a/common/private/service_contexts
++++ b/common/private/service_contexts
+@@ -8,3 +8,4 @@ lineagetrust                              u:object_r:lineage_trust_service:s0
+ profile                                   u:object_r:lineage_profile_service:s0
+ 
+ adbroot_service                           u:object_r:adbroot_service:s0
++foxirom_root                              u:object_r:foxirom_root_service:s0
+diff --git a/common/private/su.te b/common/private/su.te
+new file mode 100644
+index 0000000..c43e375
+--- /dev/null
++++ b/common/private/su.te
+@@ -0,0 +1,106 @@
++# Root for adb and apps, see vendor/lineage/su. AOSP only has rules for su on userdebug and eng
++# builds. init starts foxirom_sud in the domain su, the commands stay in it.
++type foxirom_sud_exec, system_file_type, exec_type, file_type;
++type foxirom_su_socket, file_type, coredomain_socket, mlstrustedobject;
++type foxirom_root_service, service_manager_type;
++
++# Only this domain is permissive, everything else stays enforcing. Real rules for root aren't
++# possible: hundreds of neverallow rules forbid them on user builds.
++not_recovery(`permissive su;')
++typeattribute su coredomain, mlstrustedsubject;
++domain_auto_trans(init, foxirom_sud_exec, su)
++
++# The su program has a domain of its own, and only this one can use the socket. It runs without
++# root, with the user of the app which starts it. It isn't an app domain: besides what every process
++# can do (libraries, its own memory, /dev/null, making a terminal) it only gets the rules here.
++define(`su_callers', `{ shell untrusted_app_all priv_app platform_app system_app }')
++typeattribute foxirom_su coredomain;
++domain_auto_trans(su_callers, su_exec, foxirom_su)
++allow su_callers foxirom_su:process { sigkill signal signull };
++type_transition su su_exec:process foxirom_su;
++
++# The connection
++type_transition su mnt_product_file:sock_file foxirom_su_socket;
++allow foxirom_su mnt_product_file:dir search;
++unix_socket_connect(foxirom_su, foxirom_su, su)
++
++# The input and output which the caller gives to it: pipes, terminals, the sockets of adb and files
++# (su -c id > file). It can't open any file itself. The other terminals belong to other users.
++allow foxirom_su { su_callers adbd }:fd use;
++allow foxirom_su su_callers:fifo_file { getattr read write };
++allow foxirom_su adbd:unix_stream_socket { getattr getopt read write shutdown };
++allow foxirom_su devpts:chr_file { open getattr read write ioctl };
++allow foxirom_su untrusted_app_all_devpts:chr_file { getattr read write ioctl };
++allowxperm foxirom_su untrusted_app_all_devpts:chr_file ioctl unpriv_tty_ioctls;
++allow foxirom_su { shell_data_file app_data_file privapp_data_file media_rw_data_file fuse }:file { getattr read write append };
++
++neverallow { domain -foxirom_su -su } foxirom_su_socket:sock_file write;
++neverallow { domain -init -su } foxirom_sud_exec:file no_x_file_perms;
++neverallow { domain -foxirom_su -su } su:unix_stream_socket { connectto read write };
++# Nobody can run the program without switching to its domain
++neverallow { domain -su } su_exec:file execute_no_trans;
++# Keep it small. The exceptions are what Android gives to every process: random numbers, reports
++# about crashes, memory and speed, and the shell and toybox, which would stay in this domain.
++neverallow foxirom_su { data_file_type fuse -statsd_atoms_list_file }:file { open create execute };
++neverallow foxirom_su { data_file_type fuse }:dir { write add_name remove_name };
++neverallow foxirom_su { domain -foxirom_su -su -init -logd -prng_seeder -heapprofd -traced_perf }:unix_stream_socket connectto;
++neverallow foxirom_su { domain -system_server }:binder call;
++neverallow foxirom_su { service_manager_type -binder_stats_consumer_service }:service_manager *;
++neverallow foxirom_su domain:{ tcp_socket udp_socket rawip_socket packet_socket } *;
++neverallow foxirom_su property_type:property_service set;
++neverallow foxirom_su { file_type -shell_exec -toolbox_exec }:file execute_no_trans;
++neverallow foxirom_su { domain -foxirom_su -crash_dump }:process { transition dyntransition ptrace };
++neverallow foxirom_su self:{ capability capability2 } *;
++
++# RootService in system_server asks the user
++add_service(system_server, foxirom_root_service)
++
++# Others have to answer: the ones above are only for what su does itself
++allow domain su:fd use;
++allow domain su:fifo_file { getattr read write };
++allow domain su:process sigchld;
++allow { domain -foxirom_su -init -installd -vold } su:binder { call transfer };
++
++# It would log everything that isn't allowed, but works
++dontaudit su keystore2_key_type:{ keystore2 keystore2_key } *;
++dontaudit su self:capability_class_set *;
++dontaudit su self:capability2 *;
++dontaudit su kernel:security *;
++dontaudit su { kernel file_type }:system *;
++dontaudit su self:memprotect *;
++dontaudit su domain:anon_inode *;
++dontaudit su domain:{ process process2 } *;
++dontaudit su domain:fd *;
++dontaudit su domain:filesystem *;
++dontaudit su domain:dir *;
++dontaudit su domain:lnk_file *;
++dontaudit su domain:memfd_file *;
++dontaudit su domain:{ fifo_file file } *;
++dontaudit su domain:socket_class_set *;
++dontaudit su domain:ipc_class_set *;
++dontaudit su domain:key *;
++dontaudit su {fs_type fusefs_type}:filesystem *;
++dontaudit su {fs_type dev_type file_type}:dir_file_class_set *;
++dontaudit su node_type:node *;
++dontaudit su node_type:{ tcp_socket udp_socket rawip_socket } *;
++dontaudit su netif_type:netif *;
++dontaudit su port_type:socket_class_set *;
++dontaudit su port_type:{ tcp_socket dccp_socket } *;
++dontaudit su domain:peer *;
++dontaudit su domain:binder *;
++dontaudit su property_type:property_service *;
++dontaudit su property_type:file *;
++dontaudit su service_manager_type:service_manager *;
++dontaudit su hwservice_manager_type:hwservice_manager *;
++dontaudit su vndservice_manager_type:service_manager *;
++dontaudit su servicemanager:service_manager list;
++dontaudit su hwservicemanager:hwservice_manager list;
++dontaudit su vndservicemanager:service_manager list;
++dontaudit su keystore:keystore2 *;
++dontaudit su domain:drmservice *;
++dontaudit su unlabeled:filesystem *;
++dontaudit su postinstall_file:filesystem *;
++dontaudit su domain:bpf *;
++dontaudit su unlabeled:vsock_socket *;
++dontaudit su self:perf_event *;
++dontaudit su system_server_wrapfd:anon_inode *;

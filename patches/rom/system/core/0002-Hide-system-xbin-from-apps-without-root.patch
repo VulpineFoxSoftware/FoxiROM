@@ -1,0 +1,44 @@
+Subject: [PATCH] Hide /system/xbin from apps without root
+
+Only adb and apps in the new group foxirom_root can open it. Apps get this group from a permission.
+---
+diff --git a/libcutils/fs_config.cpp b/libcutils/fs_config.cpp
+index f28c897..7d74605 100644
+--- a/libcutils/fs_config.cpp
++++ b/libcutils/fs_config.cpp
+@@ -77,7 +77,8 @@ static const struct fs_path_config android_dirs[] = {
+     { 00751, AID_ROOT,         AID_SHELL,        0, "system/bin" },
+     { 00755, AID_ROOT,         AID_ROOT,         0, "system/etc/ppp" },
+     { 00755, AID_ROOT,         AID_SHELL,        0, "system/vendor" },
+-    { 00750, AID_ROOT,         AID_SHELL,        0, "system/xbin" },
++    // The owner is adb, the group are apps which use root. Others can't see what's in there.
++    { 00750, AID_SHELL,        AID_FOXIROM_ROOT, 0, "system/xbin" },
+     { 00751, AID_ROOT,         AID_SHELL,        0, "system_ext/bin" },
+     { 00751, AID_ROOT,         AID_SHELL,        0, "vendor/bin" },
+     { 00755, AID_ROOT,         AID_SHELL,        0, "vendor" },
+@@ -171,10 +172,9 @@ static const struct fs_path_config android_files[] = {
+     { 00444, AID_ROOT,      AID_ROOT,      0, ven_conf_dir + 1 },
+     { 00444, AID_ROOT,      AID_ROOT,      0, ven_conf_file + 1 },
+ 
+-    // the following two files are INTENTIONALLY set-uid, but they
+-    // are NOT included on user builds.
++    // the following file is INTENTIONALLY set-uid, but it
++    // is NOT included on user builds.
+     { 06755, AID_ROOT,      AID_ROOT,      0, "system/xbin/procmem" },
+-    { 04750, AID_ROOT,      AID_SHELL,     0, "system/xbin/su" },
+ 
+     // the following files have enhanced capabilities and ARE included
+     // in user builds.
+diff --git a/libcutils/include/private/android_filesystem_config.h b/libcutils/include/private/android_filesystem_config.h
+index e7500f7..f6959d2 100644
+--- a/libcutils/include/private/android_filesystem_config.h
++++ b/libcutils/include/private/android_filesystem_config.h
+@@ -189,6 +189,8 @@
+ // Additions to this file must be accompanied by updates to expect_ids() in
+ // bionic/tests/grp_pwd_test.cpp.
+ 
++#define AID_FOXIROM_ROOT 3900 /* FoxiROM: can look into /system/xbin, for apps which use root */
++
+ /* The range 5000-5999 is also reserved for vendor partition. */
+ #define AID_OEM_RESERVED_2_START 5000
+ #define AID_OEM_RESERVED_2_END 5999

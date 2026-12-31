@@ -1,0 +1,16 @@
+Subject: [PATCH] Use the Google name of PermissionController
+
+See packages/modules/Permission.
+---
+diff --git a/overlay/rro_packages/PermissionControllerOverlay/AndroidManifest.xml b/overlay/rro_packages/PermissionControllerOverlay/AndroidManifest.xml
+index ae85bc5..b52e312 100644
+--- a/overlay/rro_packages/PermissionControllerOverlay/AndroidManifest.xml
++++ b/overlay/rro_packages/PermissionControllerOverlay/AndroidManifest.xml
+@@ -9,6 +9,6 @@
+     <overlay
+         android:isStatic="true"
+         android:priority="100"
+-        android:targetPackage="com.android.permissioncontroller"
++        android:targetPackage="com.google.android.permissioncontroller"
+         android:targetName="PermissionControllerStyles" />
+ </manifest>

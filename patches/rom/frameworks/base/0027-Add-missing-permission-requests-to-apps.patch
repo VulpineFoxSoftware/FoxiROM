@@ -1,0 +1,189 @@
+Subject: [PATCH] Add missing permission requests to apps
+
+Many apps use root without ACCESS_SUPERUSER in their manifest. The list is in vendor/lineage/appfixes. Other apps can't
+see the added permission.
+---
+diff --git a/core/java/com/android/internal/pm/parsing/pkg/ParsedPackage.java b/core/java/com/android/internal/pm/parsing/pkg/ParsedPackage.java
+index 66cfb69d7..650fe6378 100644
+--- a/core/java/com/android/internal/pm/parsing/pkg/ParsedPackage.java
++++ b/core/java/com/android/internal/pm/parsing/pkg/ParsedPackage.java
+@@ -18,6 +18,7 @@ package com.android.internal.pm.parsing.pkg;
+ 
+ import android.content.pm.SigningDetails;
+ 
++import com.android.internal.pm.pkg.component.ParsedUsesPermission;
+ import com.android.server.pm.pkg.AndroidPackage;
+ 
+ /**
+@@ -39,6 +40,8 @@ public interface ParsedPackage extends AndroidPackage {
+ 
+     ParsedPackage addUsesOptionalLibrary(int index, String libraryName);
+ 
++    ParsedPackage addUsesPermission(ParsedUsesPermission permission);
++
+     ParsedPackage capPermissionPriorities();
+ 
+     ParsedPackage clearAdoptPermissions();
+diff --git a/services/core/java/com/android/server/pm/AppFixes.java b/services/core/java/com/android/server/pm/AppFixes.java
+new file mode 100644
+index 000000000..40b16836d
+--- /dev/null
++++ b/services/core/java/com/android/server/pm/AppFixes.java
+@@ -0,0 +1,131 @@
++/*
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++package com.android.server.pm;
++
++import android.annotation.NonNull;
++import android.content.pm.PackageInfo;
++import android.util.ArrayMap;
++import android.util.ArraySet;
++import android.util.Slog;
++import android.util.Xml;
++
++import com.android.internal.pm.parsing.pkg.ParsedPackage;
++import com.android.internal.pm.pkg.component.ParsedUsesPermissionImpl;
++import com.android.internal.util.ArrayUtils;
++import com.android.server.pm.permission.PermissionManagerServiceInternal;
++import com.android.server.pm.permission.RootPermission;
++
++import org.xmlpull.v1.XmlPullParser;
++import org.xmlpull.v1.XmlPullParserException;
++
++import java.io.File;
++import java.io.FileInputStream;
++import java.io.IOException;
++import java.io.InputStream;
++import java.util.Collections;
++import java.util.Map;
++import java.util.Set;
++import java.util.concurrent.ConcurrentHashMap;
++
++/**
++ * Changes to installed apps, from a list of the ROM. They are made after the APK or its cache was
++ * read, so a new list works after the next start.
++ */
++final class AppFixes {
++    private static final String TAG = "AppFixes";
++
++    /** Only the system and apps which use root can open this folder, see fs_config.cpp */
++    private static final File FILE = new File("/product/etc/private/foxirom-appfixes.xml");
++
++    /** Package name to the permissions which it gets */
++    private static final Map<String, Set<String>> PERMISSIONS = read();
++
++    /** Packages which got the permission for root from us. Their manifest doesn't have it. */
++    private static final Set<String> ROOT_ADDED = ConcurrentHashMap.newKeySet();
++
++    private AppFixes() {}
++
++    static void apply(@NonNull ParsedPackage parsedPackage) {
++        final String packageName = parsedPackage.getPackageName();
++        final Set<String> permissions = PERMISSIONS.get(packageName);
++        if (permissions == null) {
++            return;
++        }
++        for (String permission : permissions) {
++            if (parsedPackage.getRequestedPermissions().contains(permission)) {
++                continue;
++            }
++            parsedPackage.addUsesPermission(new ParsedUsesPermissionImpl(permission,
++                    0 /* usesPermissionFlags */, 0 /* purposeStringResource */,
++                    Collections.emptySet() /* purposes */,
++                    Collections.emptySet() /* generalPurposes */));
++            if (RootPermission.NAME.equals(permission)) {
++                ROOT_ADDED.add(packageName);
++            }
++        }
++    }
++
++    /**
++     * Everyone can read the manifest of an app, and would see that we changed something. So the
++     * permission is only there for the ones which can know about it.
++     */
++    static void hideFromCaller(@NonNull PackageInfo info,
++            @NonNull PermissionManagerServiceInternal permissionManager) {
++        if (!ROOT_ADDED.contains(info.packageName)) {
++            return;
++        }
++        final int index = ArrayUtils.indexOf(info.requestedPermissions, RootPermission.NAME);
++        // This list only has the permissions which the caller can see
++        if (index < 0 || permissionManager.getInstalledPermissions(RootPermission.OWNER)
++                .contains(RootPermission.NAME)) {
++            return;
++        }
++        final int count = info.requestedPermissions.length - 1;
++        if (count == 0) {
++            info.requestedPermissions = null;
++            info.requestedPermissionsFlags = null;
++            return;
++        }
++        final String[] names = new String[count];
++        final int[] flags = new int[count];
++        for (int from = 0, to = 0; from <= count; from++) {
++            if (from != index) {
++                names[to] = info.requestedPermissions[from];
++                flags[to++] = info.requestedPermissionsFlags[from];
++            }
++        }
++        info.requestedPermissions = names;
++        info.requestedPermissionsFlags = flags;
++    }
++
++    private static Map<String, Set<String>> read() {
++        final Map<String, Set<String>> result = new ArrayMap<>();
++        try (InputStream in = new FileInputStream(FILE)) {
++            final XmlPullParser parser = Xml.newPullParser();
++            parser.setInput(in, null /* inputEncoding */);
++            String permission = null;
++            for (int type = parser.next(); type != XmlPullParser.END_DOCUMENT;
++                    type = parser.next()) {
++                if (type != XmlPullParser.START_TAG) {
++                    continue;
++                }
++                if ("add-permission".equals(parser.getName())) {
++                    permission = parser.getAttributeValue(null, "name");
++                } else if ("app".equals(parser.getName())) {
++                    final String packageName = parser.getAttributeValue(null, "package");
++                    if (permission == null || packageName == null) {
++                        Slog.w(TAG, "Incomplete entry in line " + parser.getLineNumber());
++                        continue;
++                    }
++                    result.computeIfAbsent(packageName, name -> new ArraySet<>()).add(permission);
++                }
++            }
++        } catch (IOException | XmlPullParserException e) {
++            // The entries before the error still work
++            Slog.e(TAG, "Can't read " + FILE, e);
++        }
++        return result;
++    }
++}
+diff --git a/services/core/java/com/android/server/pm/ComputerEngine.java b/services/core/java/com/android/server/pm/ComputerEngine.java
+index 1d630718e..4a3e2f1d1 100644
+--- a/services/core/java/com/android/server/pm/ComputerEngine.java
++++ b/services/core/java/com/android/server/pm/ComputerEngine.java
+@@ -1547,6 +1547,8 @@ public class ComputerEngine implements Computer {
+                 return null;
+             }
+ 
++            AppFixes.hideFromCaller(packageInfo, mPermissionManager);
++
+             packageInfo.packageName = packageInfo.applicationInfo.packageName =
+                     resolveExternalPackageName(p);
+ 
+diff --git a/services/core/java/com/android/server/pm/ScanPackageUtils.java b/services/core/java/com/android/server/pm/ScanPackageUtils.java
+index d51046ef1..9c8788bb5 100644
+--- a/services/core/java/com/android/server/pm/ScanPackageUtils.java
++++ b/services/core/java/com/android/server/pm/ScanPackageUtils.java
+@@ -975,6 +975,8 @@ final class ScanPackageUtils {
+ 
+         PackageBackwardCompatibility.modifySharedLibraries(parsedPackage, isSystemApp,
+                 isUpdatedSystemApp);
++
++        AppFixes.apply(parsedPackage);
+     }
+ 
+     /**

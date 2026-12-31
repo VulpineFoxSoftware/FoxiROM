@@ -1,0 +1,195 @@
+Subject: [PATCH] Link apps against the resources of a shared APK
+
+aapt2 link --shared-resources library.apk works like -I with the base of a
+feature split, but the APK keeps its own package name, so many apps can use
+the same one. The table of the app says which package has this ID, like it
+does for shared libraries.
+
+Attributes and IDs which are in both are always the ones of the library. Any
+other resource in both is an error, because the code of the library wouldn't
+see the one of the app. --shared-resources-override allows it.
+---
+diff --git a/tools/aapt2/cmd/Link.cpp b/tools/aapt2/cmd/Link.cpp
+index 8997805ce..4cb9b2fa5 100644
+--- a/tools/aapt2/cmd/Link.cpp
++++ b/tools/aapt2/cmd/Link.cpp
+@@ -21,6 +21,7 @@
+ #include <algorithm>
+ #include <cinttypes>
+ #include <queue>
++#include <set>
+ #include <unordered_map>
+ #include <vector>
+ 
+@@ -245,6 +246,60 @@ class FeatureSplitSymbolTableDelegate : public DefaultSymbolTableDelegate {
+   IAaptContext* context_;
+ };
+ 
++// The resources of libraries in an APK which many apps share. It works like the base of a feature
++// split: it has its own package ID, but the app finds its resources without the name of the
++// package. At runtime the app gets this APK as a shared library.
++class SharedResourcesSymbolSource : public ISymbolSource {
++ public:
++  explicit SharedResourcesSymbolSource(IAaptContext* context) : context_(context) {
++  }
++
++  bool Load(const std::string& path) {
++    if (!source_.AddAssetPath(path)) {
++      context_->GetDiagnostics()->Error(android::DiagMessage(path)
++                                        << "failed to load the shared resources");
++      return false;
++    }
++    const auto packages = source_.GetAssignedPackageIds();
++    if (packages.size() != 1 || packages.begin()->first == kAppPackageId ||
++        packages.begin()->first == kFrameworkPackageId) {
++      context_->GetDiagnostics()->Error(android::DiagMessage(path)
++                                        << "shared resources need one package with its own ID");
++      return false;
++    }
++    id_ = packages.begin()->first;
++    package_ = packages.begin()->second;
++    return true;
++  }
++
++  size_t id() const {
++    return id_;
++  }
++
++  const std::string& package() const {
++    return package_;
++  }
++
++  std::unique_ptr<SymbolTable::Symbol> FindByName(const ResourceName& name) override {
++    if (name.package != context_->GetCompilationPackage() && name.package != package_) {
++      return {};
++    }
++    return source_.FindByName(ResourceName(package_, name.type, name.entry));
++  }
++
++  std::unique_ptr<SymbolTable::Symbol> FindById(ResourceId id) override {
++    return id.package_id() == id_ ? source_.FindById(id) : nullptr;
++  }
++
++ private:
++  DISALLOW_COPY_AND_ASSIGN(SharedResourcesSymbolSource);
++
++  IAaptContext* context_;
++  AssetManagerSymbolSource source_;
++  size_t id_ = 0;
++  std::string package_;
++};
++
+ static bool FlattenXml(IAaptContext* context, const xml::XmlResource& xml_res, StringPiece path,
+                        bool keep_raw_values, bool utf16, OutputFormat format,
+                        IArchiveWriter* writer) {
+@@ -942,9 +997,58 @@ class Linker {
+     }
+ 
+     context_->GetExternalSymbols()->AppendSource(std::move(asset_source));
++
++    if (options_.shared_resources) {
++      auto shared_source = util::make_unique<SharedResourcesSymbolSource>(context_);
++      if (!shared_source->Load(options_.shared_resources.value())) {
++        return false;
++      }
++      // Tells the runtime that this package ID is always the one of the shared library.
++      final_table_.included_packages_[shared_source->id()] = shared_source->package();
++      shared_resources_ = shared_source.get();
++      context_->GetExternalSymbols()->AppendSource(std::move(shared_source));
++    }
+     return true;
+   }
+ 
++  // Attributes and IDs which the app defines too have to be the shared ones, otherwise the app and
++  // the libraries don't mean the same thing. All other resources can only be on one side.
++  bool RemoveSharedResources() {
++    if (shared_resources_ == nullptr) {
++      return true;
++    }
++    const std::set<std::string> overrides(options_.shared_resources_overrides.begin(),
++                                          options_.shared_resources_overrides.end());
++    bool error = false;
++    for (auto& package : final_table_.packages) {
++      for (auto& type : package->types) {
++        const ResourceType res_type = type->named_type.type;
++        if (res_type == ResourceType::kStyleable) {
++          continue;
++        }
++        std::erase_if(type->entries, [&](const std::unique_ptr<ResourceEntry>& entry) {
++          const ResourceName name(package->name, type->named_type, entry->name);
++          if (shared_resources_->FindByName(name) == nullptr) {
++            return false;
++          }
++          if (res_type == ResourceType::kAttr || res_type == ResourceType::kId) {
++            return true;
++          }
++          const std::string short_name = type->named_type.to_string() + "/" + entry->name;
++          if (overrides.find(short_name) == overrides.end()) {
++            error = true;
++            context_->GetDiagnostics()->Error(
++                android::DiagMessage()
++                << short_name << " is a shared resource too. The libraries don't see the one of "
++                << "the app, use another name or --shared-resources-override");
++          }
++          return false;
++        });
++      }
++    }
++    return !error;
++  }
++
+   std::optional<AppInfo> ExtractAppInfoFromManifest(xml::XmlResource* xml_res,
+                                                     android::IDiagnostics* diag) {
+     TRACE_CALL();
+@@ -2127,6 +2231,10 @@ class Linker {
+       return 1;
+     }
+ 
++    if (!RemoveSharedResources()) {
++      return 1;
++    }
++
+     if (context_->GetPackageType() != PackageType::kStaticLib) {
+       PrivateAttributeMover mover;
+       if (context_->GetPackageId() == kAndroidPackageId &&
+@@ -2445,6 +2553,9 @@ class Linker {
+   // The set of included APKs (not merged). This is mainly here to retain ownership of the APKs.
+   std::vector<std::unique_ptr<LoadedApk>> static_library_includes_;
+ 
++  // The symbols of --shared-resources, owned by the symbol table.
++  SharedResourcesSymbolSource* shared_resources_ = nullptr;
++
+   // The set of shared libraries being used, mapping their assigned package ID to package name.
+   std::map<size_t, std::string> shared_libs_;
+ 
+diff --git a/tools/aapt2/cmd/Link.h b/tools/aapt2/cmd/Link.h
+index 377441e7d..3ccc57bed 100644
+--- a/tools/aapt2/cmd/Link.h
++++ b/tools/aapt2/cmd/Link.h
+@@ -114,6 +114,11 @@ struct LinkOptions {
+   // resource IDs [those between 0x02 and 0x7E].
+   bool allow_reserved_package_id = false;
+ 
++  // An APK with the resources of libraries, see SharedResourcesSymbolSource.
++  std::optional<std::string> shared_resources;
++  // Resources (type/name) which the app may define although they are in there too.
++  std::vector<std::string> shared_resources_overrides;
++
+   // Whether we should fail on definitions of a resource with conflicting visibility.
+   bool strict_visibility = false;
+ };
+@@ -272,6 +277,14 @@ class LinkCommand : public Command {
+         "Allows the use of a reserved package ID. This should on be used for\n"
+             "packages with a pre-O min-sdk\n",
+         &options_.allow_reserved_package_id);
++    AddOptionalFlag("--shared-resources",
++        "An APK with the resources of libraries, which the app gets as a shared library at\n"
++            "runtime. The app uses them as if they were its own ones.",
++        &options_.shared_resources, Command::kPath);
++    AddOptionalFlagList("--shared-resources-override",
++        "A resource (type/name) which the app may define although it's in --shared-resources.\n"
++            "The code of the libraries doesn't see the one of the app.",
++        &options_.shared_resources_overrides);
+     AddOptionalSwitch("--auto-add-overlay",
+         "Allows the addition of new resources in overlays without\n"
+             "<add-resource> tags.",

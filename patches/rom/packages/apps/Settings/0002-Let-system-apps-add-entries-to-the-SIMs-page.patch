@@ -1,0 +1,196 @@
+Subject: [PATCH] Let system apps add entries to the SIMs page
+
+Network & internet > SIMs, below the SIM cards, for activities with the category com.foxirom.settings.category.ia.sim.
+Other pages could already do this, but this one is made with Compose. Used by packages/apps/Stk.
+---
+diff --git a/src/com/android/settings/dashboard/DashboardFragmentRegistry.java b/src/com/android/settings/dashboard/DashboardFragmentRegistry.java
+index 788aa06..7e17c81 100644
+--- a/src/com/android/settings/dashboard/DashboardFragmentRegistry.java
++++ b/src/com/android/settings/dashboard/DashboardFragmentRegistry.java
+@@ -39,6 +39,7 @@ import com.android.settings.fuelgauge.batterysaver.BatterySaverSettings;
+ import com.android.settings.fuelgauge.batteryusage.PowerUsageSummary;
+ import com.android.settings.gestures.GestureSettings;
+ import com.android.settings.homepage.TopLevelSettings;
++import com.android.settings.network.MobileNetworkListFragment;
+ import com.android.settings.network.NetworkDashboardFragment;
+ import com.android.settings.notification.ConfigureNotificationSettings;
+ import com.android.settings.notification.SoundSettings;
+@@ -65,6 +66,9 @@ import java.util.Map;
+  */
+ public class DashboardFragmentRegistry {
+ 
++    /** Category of the SIMs page. */
++    public static final String CATEGORY_SIM = "com.foxirom.settings.category.ia.sim";
++
+     /**
+      * Map from parent fragment to category key. The parent fragment hosts child with
+      * category_key.
+@@ -83,6 +87,8 @@ public class DashboardFragmentRegistry {
+                 CategoryKey.CATEGORY_HOMEPAGE);
+         PARENT_TO_CATEGORY_KEY_MAP.put(
+                 NetworkDashboardFragment.class.getName(), CategoryKey.CATEGORY_NETWORK);
++        PARENT_TO_CATEGORY_KEY_MAP.put(
++                MobileNetworkListFragment.class.getName(), CATEGORY_SIM);
+         PARENT_TO_CATEGORY_KEY_MAP.put(ConnectedDeviceDashboardFragment.class.getName(),
+                 CategoryKey.CATEGORY_CONNECT);
+         PARENT_TO_CATEGORY_KEY_MAP.put(AdvancedConnectedDeviceDashboardFragment.class.getName(),
+diff --git a/src/com/android/settings/spa/network/SimsSection.kt b/src/com/android/settings/spa/network/SimsSection.kt
+index 33f151d..cf8787e 100644
+--- a/src/com/android/settings/spa/network/SimsSection.kt
++++ b/src/com/android/settings/spa/network/SimsSection.kt
+@@ -18,23 +18,32 @@ package com.android.settings.spa.network
+ 
+ import android.content.Context
+ import android.content.Intent
++import android.content.IntentFilter
++import android.graphics.drawable.Drawable
+ import android.os.UserManager
+ import android.telephony.SubscriptionInfo
+ import android.telephony.euicc.EuiccManager
++import androidx.compose.foundation.layout.size
+ import androidx.compose.material.icons.Icons
+ import androidx.compose.material.icons.outlined.Add
+ import androidx.compose.material.icons.outlined.SimCard
+ import androidx.compose.material.icons.outlined.SimCardDownload
++import androidx.compose.material3.Icon
++import androidx.compose.material3.MaterialTheme
+ import androidx.compose.runtime.Composable
+ import androidx.compose.runtime.State
+ import androidx.compose.runtime.getValue
+ import androidx.compose.runtime.remember
+ import androidx.compose.runtime.rememberCoroutineScope
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.graphics.Color
+ import androidx.compose.ui.platform.LocalContext
+ import androidx.compose.ui.res.stringResource
+ import androidx.lifecycle.compose.collectAsStateWithLifecycle
+ import com.android.settings.R
+ import com.android.settings.Utils
++import com.android.settings.dashboard.CategoryManager
++import com.android.settings.dashboard.DashboardFragmentRegistry
+ import com.android.settings.network.SatelliteRepository
+ import com.android.settings.network.SatelliteWarningDialogActivity
+ import com.android.settings.network.SatelliteWarningDialogActivity.Companion.CUSTOM_CONTENT_BUTTON_NAME
+@@ -46,6 +55,11 @@ import com.android.settings.network.telephony.SubscriptionActivationRepository
+ import com.android.settings.network.telephony.SubscriptionRepository
+ import com.android.settings.network.telephony.euicc.EuiccRepository
+ import com.android.settings.network.telephony.phoneNumberFlow
++import com.android.settingslib.drawer.ActivityTile
++import com.android.settingslib.spa.flow.broadcastReceiverFlow
++import com.android.settingslib.spa.framework.compose.rememberDrawablePainter
++import com.android.settingslib.spa.framework.theme.SettingsDimension
++import com.android.settingslib.spa.widget.preference.Preference
+ import com.android.settingslib.spa.widget.preference.PreferenceModel
+ import com.android.settingslib.spa.widget.preference.SwitchPreferenceModel
+ import com.android.settingslib.spa.widget.ui.Category
+@@ -53,7 +67,13 @@ import com.android.settingslib.spa.widget.ui.SettingsIcon
+ import com.android.settingslib.spaprivileged.model.enterprise.Restrictions
+ import com.android.settingslib.spaprivileged.template.preference.RestrictedPreference
+ import com.android.settingslib.spaprivileged.template.preference.RestrictedTwoTargetSwitchPreference
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.flow.Flow
+ import kotlinx.coroutines.flow.flow
++import kotlinx.coroutines.flow.flowOf
++import kotlinx.coroutines.flow.flowOn
++import kotlinx.coroutines.flow.map
++import kotlinx.coroutines.flow.merge
+ import kotlinx.coroutines.launch
+ 
+ @Composable
+@@ -63,6 +83,8 @@ fun SimsSection(subscriptionInfoList: List<SubscriptionInfo>) {
+             SimPreference(subInfo)
+         }
+ 
++        InjectedEntries()
++
+         AddSim()
+     }
+ }
+@@ -138,6 +160,87 @@ fun phoneNumber(subInfo: SubscriptionInfo): State<String?> {
+         .collectAsStateWithLifecycle(initialValue = null)
+ }
+ 
++private class InjectedEntry(
++    val title: String,
++    val summary: String,
++    val icon: Drawable?,
++    val isIconTintable: Boolean,
++    val intent: Intent,
++)
++
++/** Entries of other system apps with the category of this page, like the menu of the SIM card. */
++@Composable
++private fun InjectedEntries() {
++    val context = LocalContext.current
++    val entries by
++        remember { context.injectedEntriesFlow() }
++            .collectAsStateWithLifecycle(initialValue = emptyList())
++    for (entry in entries) {
++        Preference(
++            object : PreferenceModel {
++                override val title = entry.title
++                override val summary = { entry.summary }
++                override val icon = @Composable { InjectedIcon(entry) }
++                override val onClick = { context.startActivity(entry.intent) }
++            }
++        )
++    }
++}
++
++@Composable
++private fun InjectedIcon(entry: InjectedEntry) {
++    if (entry.icon == null) return
++    Icon(
++        painter = rememberDrawablePainter(entry.icon),
++        contentDescription = null,
++        modifier = Modifier.size(SettingsDimension.itemIconSize),
++        tint =
++            if (entry.isIconTintable) MaterialTheme.colorScheme.onSurfaceVariant
++            else Color.Unspecified,
++    )
++}
++
++private fun Context.injectedEntriesFlow(): Flow<List<InjectedEntry>> {
++    // SIM Toolkit enables its entry when the SIM has a menu
++    val filter =
++        IntentFilter(Intent.ACTION_PACKAGE_CHANGED).apply {
++            addAction(Intent.ACTION_PACKAGE_ADDED)
++            addAction(Intent.ACTION_PACKAGE_REMOVED)
++            addAction(Intent.ACTION_PACKAGE_REPLACED)
++            addDataScheme("package")
++        }
++    return merge(
++            flowOf(null), // kick an initial value
++            broadcastReceiverFlow(filter, Context.RECEIVER_NOT_EXPORTED),
++        )
++        .map { loadInjectedEntries() }
++        .flowOn(Dispatchers.Default)
++}
++
++private fun Context.loadInjectedEntries(): List<InjectedEntry> {
++    val categoryManager = CategoryManager.get(this)
++    categoryManager.reloadAllCategories(this)
++    val tiles =
++        categoryManager.getTilesByCategory(this, DashboardFragmentRegistry.CATEGORY_SIM)?.tiles
++            ?: return emptyList()
++    return tiles
++        .filter { it is ActivityTile && !it.hasPendingIntent() }
++        .mapNotNull { tile ->
++            val title = tile.getTitle(this)?.toString() ?: return@mapNotNull null
++            // An entry with an own title still shows the label of its activity, if it's different.
++            // SIM Toolkit sets that one to the name which the SIM gives its menu.
++            val label = packageManager.resolveActivity(tile.intent, 0)?.loadLabel(packageManager)
++            InjectedEntry(
++                title = title,
++                summary =
++                    (tile.getSummary(this) ?: label)?.toString()?.takeIf { it != title }.orEmpty(),
++                icon = tile.getIcon(this)?.loadDrawable(this),
++                isIconTintable = tile.isIconTintable(this),
++                intent = tile.intent,
++            )
++        }
++}
++
+ @Composable
+ private fun AddSim() {
+     val context = LocalContext.current

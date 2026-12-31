@@ -1,0 +1,125 @@
+Subject: [PATCH] Use only the fast compiler of Java for short build steps
+
+Java compiles its own code twice while it runs: quickly first, and later
+again with an optimizing compiler. The build starts R8, kotlinc and the
+other Java tools hundreds of times for a few seconds, so most of the
+optimized code is thrown away before it was worth making it. Google
+already turns the second compiler off for javac and D8.
+
+Do the same for R8, kotlinc, kapt, turbine and the small tools. They use
+up to 70 % less CPU time and write the same files.
+
+SystemUI keeps the optimizing compiler, because R8 and kotlinc run for
+more than a minute there and the end of the build waits for them.
+---
+diff --git a/java/config/config.go b/java/config/config.go
+index d771905..4d037d2 100644
+--- a/java/config/config.go
++++ b/java/config/config.go
+@@ -15,6 +15,7 @@
+ package config
+ 
+ import (
++	"fmt"
+ 	"path/filepath"
+ 	"runtime"
+ 	"strings"
+@@ -60,6 +61,8 @@ var (
+ 		`-XX:OnError="cat hs_err_pid%p.log"`,
+ 		"-XX:CICompilerCount=6",
+ 		"-XX:+UseDynamicNumberOfGCThreads",
++		// They only run for a few seconds, see FastJitForSmallFiles
++		"-XX:TieredStopAtLevel=1",
+ 	}
+ 	javacVmFlagsList = []string{
+ 		`-J-XX:OnError="cat hs_err_pid%p.log"`,
+@@ -75,6 +78,14 @@ var (
+ 	}
+ )
+ 
++// FastJitForSmallFiles returns shell code which adds the prefix (-J or similar) and
++// TieredStopAtLevel=1, except if the file has more than maxSize bytes. The result of the tool is the
++// same: Java only uses its fast compiler. Its optimizing compiler takes more than half of the CPU time
++// of a short run. It is only worth it for the largest modules, which the rest of the build waits for.
++func FastJitForSmallFiles(prefix, file string, maxSize int) string {
++	return fmt.Sprintf(`$$([ $$(wc -c < "%s") -gt %d ] || echo "%sXX:TieredStopAtLevel=1")`, file, maxSize, prefix)
++}
++
+ func init() {
+ 	pctx.StaticVariable("JavacHeapSize", "4096M")
+ 	pctx.StaticVariable("JavacHeapFlags", "-J-Xmx${JavacHeapSize}")
+diff --git a/java/dex.go b/java/dex.go
+index 4ca3e63..cc7e5d8 100644
+--- a/java/dex.go
++++ b/java/dex.go
+@@ -25,6 +25,7 @@ import (
+ 	"github.com/google/blueprint/proptools"
+ 
+ 	"android/soong/android"
++	"android/soong/java/config"
+ 	"android/soong/remoteexec"
+ )
+ 
+@@ -547,13 +548,16 @@ var d8r8, d8r8RE = pctx.MultiCommandRemoteStaticRules("d8r8",
+ 	}, []string{"outDir", "outDict", "outConfig", "outUsage", "outUsageZip", "outUsageDir", "outDepfile",
+ 		"d8Flags", "r8Flags", "zipFlags", "mergeZipsFlags", "resourcesOutput", "outR8ArtProfile"}, []string{"implicits"})
+ 
++// Only SystemUI has more code than that
++var r8JitFlags = config.FastJitForSmallFiles("-J", "$in", 120*1000*1000)
++
+ var r8, r8RE = pctx.MultiCommandRemoteStaticRules("r8",
+ 	blueprint.RuleParams{
+ 		Command: `rm -rf "$outDir" && mkdir -p "$outDir" && ` +
+ 			`rm -f "$outDict" && rm -f "$outConfig" && rm -rf "${outUsageDir}" && ` +
+ 			`mkdir -p $$(dirname ${outUsage}) && ` +
+ 			`PATH=${config.JavaToolchain}:$$PATH ` +
+-			`$r8Template${config.R8Cmd} ${config.R8Flags} $r8Flags -injars $in --output $outDir ` +
++			`$r8Template${config.R8Cmd} ` + r8JitFlags + ` ${config.R8Flags} $r8Flags -injars $in --output $outDir ` +
+ 			`--no-data-resources ` +
+ 			`-printmapping ${outDict} ` +
+ 			`-printconfiguration ${outConfig} ` +
+diff --git a/java/kotlin.go b/java/kotlin.go
+index f47a169..2e6789c 100644
+--- a/java/kotlin.go
++++ b/java/kotlin.go
+@@ -22,6 +22,7 @@ import (
+ 	"strings"
+ 
+ 	"android/soong/android"
++	"android/soong/java/config"
+ 
+ 	"github.com/google/blueprint"
+ )
+@@ -44,14 +45,21 @@ const inputDeltaCmd = `${config.FindInputDeltaCmd} ` +
+ const kotlinZipSyncCmd = `mkdir -p $srcJarDir && ` +
+ 	`${config.ZipSyncCmd} -d $srcJarDir -l $srcJarDir/list -f "*.java" -f "*.kt" $srcJars`
+ 
+-const nonIncKotlinCmd = `rm -rf "$classesDir" "$headerClassesDir" "$srcJarDir" "$kotlinBuildFile" "$emptyDir" && ` +
++// With only its fast compiler, Java reserves 48 MB for compiled code instead of 240 MB. That isn't enough
++// for kotlinc, and it crashes when the space is full.
++const kotlinCodeCacheFlag = ` -J-XX:ReservedCodeCacheSize=240m `
++
++// Only SystemUI has such a long list of source files
++var nonIncKotlinJitFlags = config.FastJitForSmallFiles("-J-", "$out.rsp", 500*1000)
++
++var nonIncKotlinCmd = `rm -rf "$classesDir" "$headerClassesDir" "$srcJarDir" "$kotlinBuildFile" "$emptyDir" && ` +
+ 	`mkdir -p "$classesDir" "$headerClassesDir" "$emptyDir" && ` +
+ 	kotlinZipSyncCmd + ` && ` +
+ 	`${config.GenKotlinBuildFileCmd} --classpath "$classpath" $friendPathsArg --name "$name"` +
+ 	` --out_dir "$classesDir" --srcs "$out.rsp" --srcs "$srcJarDir/list"` +
+ 	` $commonSrcFilesArg --out "$kotlinBuildFile" && ` +
+ 	`${config.KotlincCmd} ${config.KotlincGlobalFlags} ` +
+-	` ${config.KotlincSuppressJDK9Warnings} ${config.KotlincHeapFlags} ` +
++	` ${config.KotlincSuppressJDK9Warnings} ${config.KotlincHeapFlags}` + kotlinCodeCacheFlag + nonIncKotlinJitFlags +
+ 	` $kotlincFlags -jvm-target $kotlinJvmTarget $composePluginFlag $kotlincPluginFlags -Xbuild-file=$kotlinBuildFile ` +
+ 	` -kotlin-home $emptyDir ` +
+ 	` -Xplugin=${config.KotlinAbiGenPluginJar} ` +
+@@ -539,7 +547,7 @@ var kaptStubs = pctx.AndroidRemoteStaticRule("kaptStubs", android.RemoteRuleSupp
+ 			` $commonSrcFilesArg --out "$kotlinBuildFile" && ` +
+ 			`${config.KotlincCmd} ${config.KotlincGlobalFlags} ` +
+ 			`${config.KaptSuppressJDK9Warnings} ${config.KotlincSuppressJDK9Warnings} ` +
+-			`${config.JavacHeapFlags} $kotlincFlags ` +
++			`${config.JavacHeapFlags} -J-XX:TieredStopAtLevel=1` + kotlinCodeCacheFlag + `$kotlincFlags ` +
+ 			`-Xplugin=${config.KotlinKaptJar} ` +
+ 			`-P plugin:org.jetbrains.kotlin.kapt3:sources=$kaptDir/sources ` +
+ 			`-P plugin:org.jetbrains.kotlin.kapt3:classes=$kaptDir/classes ` +

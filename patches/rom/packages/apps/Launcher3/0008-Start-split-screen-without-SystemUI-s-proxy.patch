@@ -1,0 +1,171 @@
+Subject: [PATCH] Start split screen without the proxy of SystemUI
+
+SystemUI only gives it to the recents app. If that is another launcher, split screen got stuck halfway. Now the
+launcher opens the second app next to the first one like normal apps can do it. Bubbles have no other way, so
+their entry is hidden then.
+---
+diff --git a/quickstep/src/com/android/launcher3/uioverrides/QuickstepLauncher.java b/quickstep/src/com/android/launcher3/uioverrides/QuickstepLauncher.java
+index ea1949b..8996d2b 100644
+--- a/quickstep/src/com/android/launcher3/uioverrides/QuickstepLauncher.java
++++ b/quickstep/src/com/android/launcher3/uioverrides/QuickstepLauncher.java
+@@ -557,7 +557,9 @@ public class QuickstepLauncher extends Launcher implements RecentsViewContainer,
+         if (Flags.enablePrivateSpace()) {
+             shortcuts.add(UNINSTALL_APP);
+         }
+-        if (mBubbleFeatureConfig.areAppBubblesSupported()) {
++        // SystemUI only starts bubbles for the recents app
++        if (mBubbleFeatureConfig.areAppBubblesSupported()
++                && SystemUiProxy.INSTANCE.get(this).isActive()) {
+             shortcuts.add(BUBBLE_SHORTCUT);
+         }
+         if (android.security.Flags.appLockApis() && Flags.enableAppLockShortcut()) {
+diff --git a/quickstep/src/com/android/quickstep/split/SplitSelectStateController.java b/quickstep/src/com/android/quickstep/split/SplitSelectStateController.java
+index 9f5f9b1..e96a241 100644
+--- a/quickstep/src/com/android/quickstep/split/SplitSelectStateController.java
++++ b/quickstep/src/com/android/quickstep/split/SplitSelectStateController.java
+@@ -20,6 +20,7 @@ import static android.app.WindowConfiguration.ACTIVITY_TYPE_HOME;
+ import static android.view.Display.DEFAULT_DISPLAY;
+ 
+ import static com.android.internal.jank.Cuj.CUJ_DESKTOP_MODE_MOVE_TO_SPLIT_SCREEN;
++import static com.android.launcher3.BaseActivity.EVENT_STOPPED;
+ import static com.android.launcher3.logging.StatsLogManager.LauncherEvent.LAUNCHER_DESKTOP_MODE_SPLIT_LEFT_TOP;
+ import static com.android.launcher3.logging.StatsLogManager.LauncherEvent.LAUNCHER_DESKTOP_MODE_SPLIT_RIGHT_BOTTOM;
+ import static com.android.launcher3.logging.StatsLogManager.LauncherEvent.LAUNCHER_SPLIT_SELECTED_SECOND_APP;
+@@ -54,6 +55,7 @@ import android.app.ActivityThread;
+ import android.app.PendingIntent;
+ import android.content.Context;
+ import android.content.Intent;
++import android.content.IntentSender;
+ import android.content.pm.PackageManager;
+ import android.content.pm.ShortcutInfo;
+ import android.graphics.Bitmap;
+@@ -81,6 +83,7 @@ import androidx.annotation.Nullable;
+ import androidx.annotation.VisibleForTesting;
+ 
+ import com.android.internal.logging.InstanceId;
++import com.android.launcher3.BaseActivity;
+ import com.android.launcher3.R;
+ import com.android.launcher3.SplitScreenUiState;
+ import com.android.launcher3.anim.PendingAnimation;
+@@ -146,6 +149,10 @@ import java.util.function.Predicate;
+ public class SplitSelectStateController {
+     private static final String TAG = "SplitSelectStateCtor";
+ 
++    // Without SystemUI's proxy: when to open the second app if the first one doesn't cover the
++    // home screen
++    private static final long SECOND_APP_TIMEOUT_MILLIS = 2000;
++
+     private RecentsViewContainer mContainer;
+     private final RecentsModel mRecentTasksModel;
+     @Nullable
+@@ -599,6 +606,10 @@ public class SplitSelectStateController {
+ 
+         SplitSelectDataHolder.SplitLaunchData launchData =
+                 mSplitSelectDataHolder.getSplitLaunchData();
++        if (!mSystemUiProxy.isActive()) {
++            launchTasksWithoutProxy(launchData, callback);
++            return;
++        }
+         int firstTaskId = launchData.getInitialTask().getTaskId();
+         int secondTaskId = launchData.getSecondTask().getTaskId();
+         ShortcutInfo firstShortcut = launchData.getInitialShortcut();
+@@ -657,6 +668,85 @@ public class SplitSelectStateController {
+ 
+     }
+ 
++    /**
++     * Starts split screen like a normal app, because SystemUI only gives its proxy to the recents
++     * app: opens the first app, and then the second one next to it. There is no own animation, and
++     * both get the same size. Shortcuts only open their app.
++     */
++    private void launchTasksWithoutProxy(SplitSelectDataHolder.SplitLaunchData launchData,
++            @Nullable Consumer<Boolean> callback) {
++        PendingIntent initial = launchData.getInitialTask().getPendingIntent();
++        PendingIntent second = launchData.getSecondTask().getPendingIntent();
++        if (initial == null || second == null
++                || !(mContainer.asContext() instanceof BaseActivity activity)) {
++            Log.w(TAG, "Can't start split screen without SystemUI's proxy");
++            finishWithoutProxy(callback, false);
++            return;
++        }
++        // The app next to it is always at the right or bottom. An immutable intent (widgets) doesn't
++        // accept the flag for it, so that one has to be first.
++        final boolean swap = second.isImmutable()
++                || launchData.getInitialStagePosition() == STAGE_POSITION_BOTTOM_OR_RIGHT;
++        final PendingIntent first = swap ? second : initial;
++        final PendingIntent adjacent = swap ? initial : second;
++        final Intent widgetIntent = launchData.getWidgetSecondIntent();
++        final int adjacentFlags = Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT
++                // Otherwise the same app would only move to the other side
++                | (first.equals(adjacent) ? Intent.FLAG_ACTIVITY_MULTIPLE_TASK : 0);
++
++        if (!startWithoutProxy(activity, first, swap ? widgetIntent : null, 0)) {
++            finishWithoutProxy(callback, false);
++            return;
++        }
++        // SystemUI needs to see them as two separate launches, so wait until the first app covers
++        // the home screen
++        final Runnable launchAdjacent = new Runnable() {
++            private boolean mDone = false;
++
++            @Override
++            public void run() {
++                if (mDone) {
++                    return;
++                }
++                mDone = true;
++                MAIN_EXECUTOR.getHandler().removeCallbacks(this);
++                // If the home screen is still there, the first app didn't open. SystemUI would take
++                // any other app from the background instead.
++                final int extraFlags = activity.hasBeenResumed() ? 0 : adjacentFlags;
++                finishWithoutProxy(callback, startWithoutProxy(activity, adjacent,
++                        swap ? null : widgetIntent, extraFlags));
++            }
++        };
++        activity.addEventCallback(EVENT_STOPPED, launchAdjacent);
++        MAIN_EXECUTOR.getHandler().postDelayed(launchAdjacent, SECOND_APP_TIMEOUT_MILLIS);
++    }
++
++    private static boolean startWithoutProxy(BaseActivity activity, PendingIntent intent,
++            @Nullable Intent fillInIntent, int extraFlags) {
++        final int flags = Intent.FLAG_ACTIVITY_NEW_TASK | extraFlags;
++        final ActivityOptions options = ActivityOptions.makeBasic();
++        options.setPendingIntentBackgroundActivityStartMode(
++                ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOW_ALWAYS);
++        try {
++            activity.startIntentSender(intent.getIntentSender(), fillInIntent, flags, flags,
++                    0 /* extraFlags */, options.toBundle());
++            return true;
++        } catch (IntentSender.SendIntentException | RuntimeException e) {
++            Log.e(TAG, "Failed to start " + intent, e);
++            return false;
++        }
++    }
++
++    /** Not at once, because the animation of the views may just be starting. */
++    private void finishWithoutProxy(@Nullable Consumer<Boolean> callback, boolean success) {
++        MAIN_EXECUTOR.getHandler().post(() -> {
++            if (callback != null) {
++                callback.accept(success);
++            }
++            resetState();
++        });
++    }
++
+     /**
+      * Used to launch split screen from a split pair that already exists, optionally with a custom
+      * remote transition.
+@@ -718,6 +808,13 @@ public class SplitSelectStateController {
+         final ActivityOptions options1 = ActivityOptions.makeBasic();
+         SplitSelectDataHolder.SplitLaunchData launchData =
+                 mSplitSelectDataHolder.getFullscreenLaunchData();
++        if (!mSystemUiProxy.isActive()) {
++            final PendingIntent intent = launchData.getInitialTask().getPendingIntent();
++            finishWithoutProxy(callback, intent != null
++                    && mContainer.asContext() instanceof BaseActivity activity
++                    && startWithoutProxy(activity, intent, null /* fillInIntent */, 0));
++            return;
++        }
+         int firstTaskId = launchData.getInitialTask().getTaskId();
+         int secondTaskId = launchData.getSecondTask().getTaskId();
+         PendingIntent firstPI = launchData.getInitialTask().getPendingIntent();

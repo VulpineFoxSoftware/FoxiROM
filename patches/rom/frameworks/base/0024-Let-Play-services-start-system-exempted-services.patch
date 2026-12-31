@@ -1,0 +1,57 @@
+Subject: [PATCH] Let Play services start system exempted services
+
+The Play Store starts such a foreground service after its installation, and crashed because only system apps in the
+battery allowlist may do that. Now it also works for Play services installed by the user, with the signature of Google or
+microG, if play-services.xml has them in that list. They also get no background restrictions, like on other devices.
+Needs 0004.
+---
+diff --git a/services/core/java/com/android/server/am/AppRestrictionController.java b/services/core/java/com/android/server/am/AppRestrictionController.java
+index 9ad1cd6ed..3cf2b8e96 100644
+--- a/services/core/java/com/android/server/am/AppRestrictionController.java
++++ b/services/core/java/com/android/server/am/AppRestrictionController.java
+@@ -162,6 +162,7 @@ import android.util.proto.ProtoOutputStream;
+ 
+ import com.android.internal.annotations.GuardedBy;
+ import com.android.internal.annotations.VisibleForTesting;
++import com.android.internal.content.MicrogUtils;
+ import com.android.internal.messages.nano.SystemMessageProto.SystemMessage;
+ import com.android.internal.util.ArrayUtils;
+ import com.android.internal.util.FrameworkStatsLog;
+@@ -174,6 +175,7 @@ import com.android.server.SystemConfig;
+ import com.android.server.am.AppBatteryTracker.ImmutableBatteryUsage;
+ import com.android.server.apphibernation.AppHibernationManagerInternal;
+ import com.android.server.pm.UserManagerInternal;
++import com.android.server.pm.pkg.AndroidPackage;
+ import com.android.server.usage.AppStandbyInternal;
+ import com.android.server.usage.AppStandbyInternal.AppIdleStateChangeListener;
+ 
+@@ -1585,6 +1587,20 @@ public final class AppRestrictionController {
+                 && mBgRestrictionExemptioFromSysConfig.contains(packageName);
+     }
+ 
++    /**
++     * Whether these are Play services which the user has installed, and they are in our battery
++     * allowlist. The other lists here only have system apps, and only those which exist at boot.
++     */
++    private boolean isAllowlistedPlayServices(String packageName) {
++        final SystemConfig sysConfig = SystemConfig.getInstance();
++        if (!sysConfig.getAllowInPowerSave().contains(packageName)
++                && !sysConfig.getAllowInPowerSaveExceptIdle().contains(packageName)) {
++            return false;
++        }
++        final AndroidPackage pkg = mInjector.getPackageManagerInternal().getPackage(packageName);
++        return pkg != null && MicrogUtils.isPlayServices(pkg);
++    }
++
+     private void initRestrictionStates() {
+         final int[] allUsers = mInjector.getUserManagerInternal().getUserIds();
+         for (int userId : allUsers) {
+@@ -2946,7 +2962,7 @@ public final class AppRestrictionController {
+             return REASON_SYSTEM_MODULE;
+         } else if (isCarrierApp(pkg)) {
+             return REASON_CARRIER_PRIVILEGED_APP;
+-        } else if (isExemptedFromSysConfig(pkg)) {
++        } else if (isExemptedFromSysConfig(pkg) || isAllowlistedPlayServices(pkg)) {
+             return REASON_SYSTEM_ALLOW_LISTED;
+         } else if (mConstantsObserver.mBgRestrictionExemptedPackages.contains(pkg)) {
+             return REASON_SYSTEM_ALLOW_LISTED;

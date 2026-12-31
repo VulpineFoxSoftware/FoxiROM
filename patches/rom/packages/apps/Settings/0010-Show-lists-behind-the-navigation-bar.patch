@@ -1,0 +1,76 @@
+Subject: [PATCH] Show lists behind the navigation bar
+
+Use the list layout of SettingsLib (frameworks/base) for this, also for lists which aren't made of preferences.
+---
+diff --git a/src/com/android/settings/SettingsPreferenceFragment.java b/src/com/android/settings/SettingsPreferenceFragment.java
+index b3f1dd2..c5573f2 100644
+--- a/src/com/android/settings/SettingsPreferenceFragment.java
++++ b/src/com/android/settings/SettingsPreferenceFragment.java
+@@ -62,6 +62,7 @@ import com.android.settingslib.metadata.PreferenceSearchIndexablesProvider;
+ import com.android.settingslib.preference.PreferenceScreenBindingHelper;
+ import com.android.settingslib.preference.PreferenceScreenCreator;
+ import com.android.settingslib.search.Indexable;
++import com.android.settingslib.widget.EdgeToEdgeLayoutManager;
+ import com.android.settingslib.widget.LayoutPreference;
+ 
+ import com.google.android.material.appbar.AppBarLayout;
+@@ -407,7 +408,7 @@ public abstract class SettingsPreferenceFragment extends InstrumentedPreferenceF
+ 
+     @Override
+     public RecyclerView.LayoutManager onCreateLayoutManager() {
+-        mLayoutManager = new LinearLayoutManager(getContext());
++        mLayoutManager = new EdgeToEdgeLayoutManager(getContext());
+         return mLayoutManager;
+     }
+ 
+diff --git a/src/com/android/settings/applications/manageapplications/ManageApplications.java b/src/com/android/settings/applications/manageapplications/ManageApplications.java
+index ddb2860..43ba460 100644
+--- a/src/com/android/settings/applications/manageapplications/ManageApplications.java
++++ b/src/com/android/settings/applications/manageapplications/ManageApplications.java
+@@ -176,6 +176,7 @@ import com.android.settingslib.applications.ApplicationsState.CompoundFilter;
+ import com.android.settingslib.applications.ApplicationsState.VolumeFilter;
+ import com.android.settingslib.fuelgauge.PowerAllowlistBackend;
+ import com.android.settingslib.utils.ThreadUtils;
++import com.android.settingslib.widget.EdgeToEdgeLayoutManager;
+ import com.android.settingslib.widget.SettingsSpinnerAdapter;
+ import com.android.settingslib.widget.SettingsThemeHelper;
+ 
+@@ -476,8 +477,7 @@ public class ManageApplications extends InstrumentedFragment
+                     savedInstanceState.getBoolean(EXTRA_HAS_BRIDGE, false);
+         }
+         mRecyclerView.setItemAnimator(null);
+-        mRecyclerView.setLayoutManager(new LinearLayoutManager(
+-                getContext(), RecyclerView.VERTICAL, false /* reverseLayout */));
++        mRecyclerView.setLayoutManager(new EdgeToEdgeLayoutManager(getContext()));
+         mRecyclerView.setAdapter(mApplications);
+ 
+         // We have to do this now because PreferenceFrameLayout looks at it
+diff --git a/src/com/android/settings/datetime/timezone/BaseTimeZonePicker.java b/src/com/android/settings/datetime/timezone/BaseTimeZonePicker.java
+index 6316746..73dd893 100644
+--- a/src/com/android/settings/datetime/timezone/BaseTimeZonePicker.java
++++ b/src/com/android/settings/datetime/timezone/BaseTimeZonePicker.java
+@@ -31,13 +31,13 @@ import android.widget.TextView;
+ import androidx.annotation.NonNull;
+ import androidx.coordinatorlayout.widget.CoordinatorLayout;
+ import androidx.core.view.ViewCompat;
+-import androidx.recyclerview.widget.LinearLayoutManager;
+ import androidx.recyclerview.widget.RecyclerView;
+ 
+ import com.android.settings.R;
+ import com.android.settings.core.InstrumentedFragment;
+ import com.android.settings.datetime.timezone.model.TimeZoneData;
+ import com.android.settings.datetime.timezone.model.TimeZoneDataLoader;
++import com.android.settingslib.widget.EdgeToEdgeLayoutManager;
+ import com.android.settingslib.widget.SettingsThemeHelper;
+ 
+ import com.google.android.material.appbar.AppBarLayout;
+@@ -95,8 +95,7 @@ public abstract class BaseTimeZonePicker extends InstrumentedFragment
+             Bundle savedInstanceState) {
+         final View view = inflater.inflate(R.layout.recycler_view, container, false);
+         mRecyclerView = view.findViewById(R.id.recycler_view);
+-        mRecyclerView.setLayoutManager(new LinearLayoutManager(getContext(),
+-                LinearLayoutManager.VERTICAL, /* reverseLayout */ false));
++        mRecyclerView.setLayoutManager(new EdgeToEdgeLayoutManager(getContext()));
+         mRecyclerView.setAdapter(mAdapter);
+         mAppBarLayout = getActivity().findViewById(R.id.app_bar);
+         autoSetCollapsingToolbarLayoutScrolling();

@@ -1,0 +1,111 @@
+Subject: [PATCH] Don't start apps at boot which have nothing to do
+
+Some apps of the system start at boot, notice that they aren't needed, and stay in the memory: Google's Privacy Sandbox
+(off by default), the installer for test systems (DSU), the trade-in mode, and the backup of contacts.
+---
+diff --git a/services/core/java/com/android/server/am/BootReceivers.java b/services/core/java/com/android/server/am/BootReceivers.java
+new file mode 100644
+index 000000000..7314f2e68
+--- /dev/null
++++ b/services/core/java/com/android/server/am/BootReceivers.java
+@@ -0,0 +1,74 @@
++/*
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++package com.android.server.am;
++
++import android.annotation.NonNull;
++import android.annotation.Nullable;
++import android.content.Context;
++import android.content.pm.ApplicationInfo;
++import android.content.pm.ResolveInfo;
++import android.os.SystemProperties;
++import android.provider.DeviceConfig;
++import android.provider.Settings;
++import android.util.Slog;
++
++import java.util.List;
++
++/**
++ * Some apps of the system only start at boot to notice that they have nothing to do, and then stay in the
++ * memory. This doesn't start them. They still work if something else needs them.
++ */
++final class BootReceivers {
++    private static final String TAG = "BootReceivers";
++
++    // Read before the broadcast, because the settings must not be read with the lock of the activity manager
++    private static volatile boolean sIsPrivacySandboxOn = true;
++    private static volatile boolean sIsSetUp = false;
++
++    private BootReceivers() {}
++
++    /** Call this before the broadcast, without a lock. */
++    static void prepare(@NonNull Context context) {
++        // The same switch and default as in the apps of the Privacy Sandbox
++        sIsPrivacySandboxOn = !DeviceConfig.getBoolean(DeviceConfig.NAMESPACE_ADSERVICES,
++                "global_kill_switch", /* defaultValue= */ true);
++        sIsSetUp = Settings.Global.getInt(context.getContentResolver(),
++                Settings.Global.DEVICE_PROVISIONED, 0) != 0;
++    }
++
++    /** @param receivers of BOOT_COMPLETED */
++    static void removeUnneeded(@Nullable List<ResolveInfo> receivers) {
++        if (receivers == null) return;
++        receivers.removeIf(receiver -> {
++            final ApplicationInfo app = receiver.activityInfo.applicationInfo;
++            if (!app.isSystemApp() || isNeeded(receiver.activityInfo.name)) return false;
++            Slog.i(TAG, "Not starting " + app.packageName);
++            return true;
++        });
++    }
++
++    /** Only the name of the class, because the packages have other names in Google's APEXes. */
++    private static boolean isNeeded(String receiver) {
++        switch (receiver) {
++            // They only look at the switch, or start their jobs
++            case "com.android.adservices.service.common.AdExtBootCompletedReceiver":
++            case "com.android.federatedcompute.services.FederatedComputeBroadcastReceiver":
++            case "com.android.ondevicepersonalization.services.OnDevicePersonalizationBroadcastReceiver":
++                return sIsPrivacySandboxOn;
++            // Shows a notification while another system is installed for a test (DSU)
++            case "com.android.dynsystem.BootCompletedReceiver":
++                return SystemProperties.getBoolean("ro.gsid.image_running", false)
++                        || SystemProperties.getBoolean("gsid.image_installed", false);
++            // The trade-in mode is only for devices which aren't set up
++            case "com.android.devicediagnostics.BootCompleteReceiver":
++                return !sIsSetUp;
++            // It is empty
++            case "org.calyxos.backup.contacts.StartBroadcastReceiver":
++                return false;
++            default:
++                return true;
++        }
++    }
++}
+diff --git a/services/core/java/com/android/server/am/BroadcastController.java b/services/core/java/com/android/server/am/BroadcastController.java
+index ef95ad5e5..375020c78 100644
+--- a/services/core/java/com/android/server/am/BroadcastController.java
++++ b/services/core/java/com/android/server/am/BroadcastController.java
+@@ -1597,6 +1597,9 @@ class BroadcastController {
+             receivers = collectReceiverComponents(
+                     intent, resolvedType, callingUid, callingPid, users, broadcastAllowList,
+                     brOptions == null ? null : brOptions.getIncludedPackages());
++            if (Intent.ACTION_BOOT_COMPLETED.equals(intent.getAction())) {
++                BootReceivers.removeUnneeded(receivers);
++            }
+         }
+         if (intent.getComponent() == null) {
+             final PackageDataSnapshot snapshot = mService.getPackageManagerInternal().snapshot();
+diff --git a/services/core/java/com/android/server/am/UserController.java b/services/core/java/com/android/server/am/UserController.java
+index 058367b9a..e87f91e2b 100644
+--- a/services/core/java/com/android/server/am/UserController.java
++++ b/services/core/java/com/android/server/am/UserController.java
+@@ -1136,6 +1136,7 @@ class UserController implements Handler.Callback {
+ 
+     private void broadcastBootCompletedIntent(Intent bootIntent, int userId, int callingUid,
+             int callingPid) {
++        BootReceivers.prepare(mInjector.getContext());
+         mInjector.broadcastIntent(bootIntent, null,
+                 new IIntentReceiver.Stub() {
+                     @Override

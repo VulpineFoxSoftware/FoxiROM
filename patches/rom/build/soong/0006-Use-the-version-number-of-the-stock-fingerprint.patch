@@ -1,0 +1,22 @@
+Subject: [PATCH] Use the version number of the stock fingerprint
+
+Together with the build ID, ro.build.* then has the values of the stock ROM. The date stays the real one: the recovery and
+the updater need it to refuse older builds, and Android to recognise an update.
+---
+diff --git a/scripts/gen_build_prop.py b/scripts/gen_build_prop.py
+index 3221de2..a3f84c8 100644
+--- a/scripts/gen_build_prop.py
++++ b/scripts/gen_build_prop.py
+@@ -134,9 +134,11 @@ def parse_args():
+   fingerprint = config["BuildFingerprint"]
+   override_config(config)
+   if config["BuildFingerprint"] != fingerprint:
+-    # The device has the fingerprint of its stock ROM, the build ID is a part of it:
++    # The device has the fingerprint of its stock ROM, use the values in it:
+     # brand/product/device:release/id/incremental:type/tags
+     config["BuildId"] = config["BuildFingerprint"].split("/")[3]
++    config["BuildNumber"] = config["BuildFingerprint"].split("/")[4].split(":")[0]
++    config["BuildFlavor"] = f"{config['DeviceProduct']}-{config['BuildVariant']}"
+   if args.partition == "system":
+     config['ProductBrand'] = config['SystemBrand']
+     config['DeviceName'] = config['SystemDevice']

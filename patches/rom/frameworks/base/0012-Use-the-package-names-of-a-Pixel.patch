@@ -1,0 +1,110 @@
+Subject: [PATCH] Use the package names of a Pixel
+
+DocumentsUI, PackageInstaller and StorageManager get the names they have on a Pixel, see vendor/lineage/google-names.
+
+Without removing original-package, PackageInstaller would keep its old name after a dirty flash.
+---
+diff --git a/core/res/res/values/required_apps_managed_device.xml b/core/res/res/values/required_apps_managed_device.xml
+index c80d66c..eca1948 100644
+--- a/core/res/res/values/required_apps_managed_device.xml
++++ b/core/res/res/values/required_apps_managed_device.xml
+@@ -27,7 +27,7 @@
+         <item>com.android.stk</item>  <!-- Required by com.android.phone by certain carriers -->
+         <item>com.android.providers.downloads</item>
+         <item>com.android.providers.downloads.ui</item>
+-        <item>com.android.documentsui</item>
++        <item>com.google.android.documentsui</item>
+         <item>com.android.cellbroadcastreceiver</item>
+         <item>com.android.webview</item>
+     </string-array>
+diff --git a/core/res/res/values/required_apps_managed_profile.xml b/core/res/res/values/required_apps_managed_profile.xml
+index 5f52e1e..6d051c9 100644
+--- a/core/res/res/values/required_apps_managed_profile.xml
++++ b/core/res/res/values/required_apps_managed_profile.xml
+@@ -25,7 +25,7 @@
+         <item>com.android.systemui</item>
+         <item>com.android.providers.downloads</item>
+         <item>com.android.providers.downloads.ui</item>
+-        <item>com.android.documentsui</item>
++        <item>com.google.android.documentsui</item>
+         <item>com.android.webview</item>
+     </string-array>
+ </resources>
+diff --git a/core/res/res/values/required_apps_managed_user.xml b/core/res/res/values/required_apps_managed_user.xml
+index 3e75a4c..27f64b0 100644
+--- a/core/res/res/values/required_apps_managed_user.xml
++++ b/core/res/res/values/required_apps_managed_user.xml
+@@ -27,7 +27,7 @@
+         <item>com.android.stk</item>  <!-- Required by com.android.phone by certain carriers -->
+         <item>com.android.providers.downloads</item>
+         <item>com.android.providers.downloads.ui</item>
+-        <item>com.android.documentsui</item>
++        <item>com.google.android.documentsui</item>
+         <item>com.android.webview</item>
+     </string-array>
+ </resources>
+diff --git a/data/etc/com.android.documentsui.xml b/data/etc/com.android.documentsui.xml
+index 2e521e3..b9752d7 100644
+--- a/data/etc/com.android.documentsui.xml
++++ b/data/etc/com.android.documentsui.xml
+@@ -15,7 +15,7 @@
+   ~ limitations under the License
+   -->
+ <permissions>
+-    <privapp-permissions package="com.android.documentsui">
++    <privapp-permissions package="com.google.android.documentsui">
+         <permission name="android.permission.CHANGE_OVERLAY_PACKAGES"/>
+         <permission name="android.permission.INTERACT_ACROSS_USERS"/>
+         <!-- Permissions required for reading and logging compat changes -->
+diff --git a/data/etc/com.android.storagemanager.xml b/data/etc/com.android.storagemanager.xml
+index a1635fe..22c79f2 100644
+--- a/data/etc/com.android.storagemanager.xml
++++ b/data/etc/com.android.storagemanager.xml
+@@ -15,7 +15,7 @@
+   ~ limitations under the License
+   -->
+ <permissions>
+-    <privapp-permissions package="com.android.storagemanager">
++    <privapp-permissions package="com.google.android.storagemanager">
+         <permission name="android.permission.DELETE_PACKAGES"/>
+         <permission name="android.permission.INTERACT_ACROSS_USERS"/>
+         <permission name="android.permission.MANAGE_USERS"/>
+diff --git a/data/etc/hiddenapi-package-whitelist.xml b/data/etc/hiddenapi-package-whitelist.xml
+index 98f5824..690917f 100644
+--- a/data/etc/hiddenapi-package-whitelist.xml
++++ b/data/etc/hiddenapi-package-whitelist.xml
+@@ -56,7 +56,7 @@ Do NOT include any apps that are updatable via Play Store!
+   <hidden-api-whitelisted-app package="com.android.smspush" />
+   <hidden-api-whitelisted-app package="com.android.spare_parts" />
+   <hidden-api-whitelisted-app package="com.android.statementservice" />
+-  <hidden-api-whitelisted-app package="com.android.storagemanager" />
++  <hidden-api-whitelisted-app package="com.google.android.storagemanager" />
+   <hidden-api-whitelisted-app package="com.android.systemui.plugins" />
+   <hidden-api-whitelisted-app package="com.android.terminal" />
+   <hidden-api-whitelisted-app package="com.android.wallpaper" />
+diff --git a/data/etc/privapp-permissions-platform.xml b/data/etc/privapp-permissions-platform.xml
+index 593c84d..e2448e3 100644
+--- a/data/etc/privapp-permissions-platform.xml
++++ b/data/etc/privapp-permissions-platform.xml
+@@ -119,7 +119,7 @@ applications that come with the platform
+         <permission name="android.permission.WRITE_SECURE_SETTINGS"/>
+     </privapp-permissions>
+ 
+-    <privapp-permissions package="com.android.packageinstaller">
++    <privapp-permissions package="com.google.android.packageinstaller">
+         <permission name="android.permission.DELETE_PACKAGES"/>
+         <permission name="android.permission.INSTALL_PACKAGES"/>
+         <permission name="android.permission.USE_RESERVED_DISK"/>
+diff --git a/packages/PackageInstaller/AndroidManifest.xml b/packages/PackageInstaller/AndroidManifest.xml
+index 16dc409..ec18f49 100644
+--- a/packages/PackageInstaller/AndroidManifest.xml
++++ b/packages/PackageInstaller/AndroidManifest.xml
+@@ -3,8 +3,6 @@
+           xmlns:tools="http://schemas.android.com/tools"
+           package="com.android.packageinstaller">
+ 
+-    <original-package android:name="com.android.packageinstaller" />
+-
+     <uses-permission android:name="android.permission.MANAGE_USERS" />
+     <uses-permission android:name="android.permission.INSTALL_PACKAGES" />
+     <uses-permission android:name="android.permission.DELETE_PACKAGES" />

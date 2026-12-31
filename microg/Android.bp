@@ -1,0 +1,25 @@
+//
+// SPDX-License-Identifier: Apache-2.0
+//
+
+package {
+    default_applicable_licenses: ["Android-Apache-2.0"],
+}
+
+// The original apps, not installed. They must keep their signature: the ROM only trusts microG's own key.
+// make-source.sh downloads them, see release.txt. The setup wizard installs them if the user wants that.
+prebuilt_etc {
+    name: "microg-services.apk",
+    src: "com.google.android.gms.apk",
+    filename_from_src: true,
+    relative_install_path: "microg",
+    product_specific: true,
+}
+
+prebuilt_etc {
+    name: "microg-companion.apk",
+    src: "com.android.vending.apk",
+    filename_from_src: true,
+    relative_install_path: "microg",
+    product_specific: true,
+}

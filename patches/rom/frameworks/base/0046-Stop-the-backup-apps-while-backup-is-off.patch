@@ -1,0 +1,54 @@
+Subject: [PATCH] Stop the backup apps while backup is off
+
+Android starts all of them at boot to ask for their names, and then keeps them in the memory.
+---
+diff --git a/services/backup/java/com/android/server/backup/UserBackupManagerService.java b/services/backup/java/com/android/server/backup/UserBackupManagerService.java
+index 0b3998732..97e650d1b 100644
+--- a/services/backup/java/com/android/server/backup/UserBackupManagerService.java
++++ b/services/backup/java/com/android/server/backup/UserBackupManagerService.java
+@@ -264,6 +264,8 @@ public class UserBackupManagerService {
+     private final Context mContext;
+     private final PackageManager mPackageManager;
+     private final IPackageManager mPackageManagerBinder;
++    private static final long STOP_TRANSPORTS_DELAY_MILLIS = 30 * 1000;
++
+     private final IActivityManager mActivityManager;
+     private final ActivityManagerInternal mActivityManagerInternal;
+     private PowerManager mPowerManager;
+@@ -604,8 +606,7 @@ public class UserBackupManagerService {
+                 Objects.requireNonNull(transportManager, "transportManager cannot be null");
+         mTransportManager.setOnTransportRegisteredListener(this::onTransportRegistered);
+         mRegisterTransportsRequestedTime = SystemClock.elapsedRealtime();
+-        mBackupHandler.postDelayed(
+-                mTransportManager::registerTransports, INITIALIZATION_DELAY_MILLIS);
++        mBackupHandler.postDelayed(this::registerTransports, INITIALIZATION_DELAY_MILLIS);
+ 
+         // Now that we know about valid backup participants, parse any leftover journal files into
+         // the pending backup set
+@@ -637,6 +638,26 @@ public class UserBackupManagerService {
+         mDelayedRestoreJournal = new DelayedRestoreJournal(mBaseStateDir);
+     }
+ 
++    private void registerTransports() {
++        mTransportManager.registerTransports();
++        mBackupHandler.postDelayed(this::stopUnusedTransports, STOP_TRANSPORTS_DELAY_MILLIS);
++    }
++
++    /**
++     * The transports had to start once to tell their names. If backup is off nobody needs them now. They
++     * start again when something uses them. This doesn't stop apps which do anything else.
++     */
++    private void stopUnusedTransports() {
++        if (mEnabled) return;
++        for (ComponentName transport : mTransportManager.getRegisteredTransportComponents()) {
++            try {
++                mActivityManager.killBackgroundProcesses(transport.getPackageName(), mUserId);
++            } catch (RemoteException e) {
++                // Can't happen, it is in the same process
++            }
++        }
++    }
++
+     @VisibleForTesting
+     void initializeBackupEnableState() {
+         boolean isEnabled = readEnabledState();

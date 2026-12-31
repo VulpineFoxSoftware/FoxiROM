@@ -1,0 +1,51 @@
+Subject: [PATCH] Keep the data of apps which become system apps
+
+A new system app deleted an installed app with the same name and another signer, with its data. Now only the APK is
+replaced, except for apps with special rights: those must not read data which another app has written.
+---
+diff --git a/services/core/java/com/android/server/pm/InstallPackageHelper.java b/services/core/java/com/android/server/pm/InstallPackageHelper.java
+index ee640ad1c..a92389372 100644
+--- a/services/core/java/com/android/server/pm/InstallPackageHelper.java
++++ b/services/core/java/com/android/server/pm/InstallPackageHelper.java
+@@ -4759,12 +4759,21 @@ final class InstallPackageHelper {
+             if (scanSystemPartition && !isSystemPkgUpdated && pkgAlreadyExists
+                     && !pkgSetting.isSystem()) {
+ 
+-                if (!parsedPackage.getSigningDetails()
++                final boolean otherSigner = !parsedPackage.getSigningDetails()
+                         .checkCapability(pkgSetting.getSigningDetails(),
+                                 SigningDetails.CertCapabilities.INSTALLED_DATA)
+                         && !pkgSetting.getSigningDetails().checkCapability(
+                         parsedPackage.getSigningDetails(),
+-                        SigningDetails.CertCapabilities.ROLLBACK)) {
++                        SigningDetails.CertCapabilities.ROLLBACK);
++                final AndroidPackage platformPackage = mPm.getPlatformPackage();
++                final boolean hasPlatformSigner = platformPackage == null
++                        || platformPackage.getSigningDetails().checkCapability(
++                        parsedPackage.getSigningDetails(),
++                        SigningDetails.CertCapabilities.PERMISSION);
++                // Apps with special rights must not start with data which another app has written
++                if (otherSigner && (hasPlatformSigner || isApkInApex
++                        || (scanFlags & SCAN_AS_PRIVILEGED) != 0
++                        || parsedPackage.getSharedUserId() != null || pkgSetting.hasSharedUser())) {
+                     logCriticalInfo(Log.WARN,
+                             "System package signature mismatch;"
+                                     + " name: " + pkgSetting.getPackageName());
+@@ -4777,7 +4786,7 @@ final class InstallPackageHelper {
+                                 mPm.mUserManager.getUserIds(), 0, new PackageRemovedInfo(), false,
+                                 Process.SYSTEM_UID);
+                     }
+-                } else if (newPkgVersionGreater || newSharedUserSetting) {
++                } else if (otherSigner || newPkgVersionGreater || newSharedUserSetting) {
+                     // The application on /system is newer than the application on /data.
+                     // Simply remove the application on /data [keeping application data]
+                     // and replace it with the version on /system.
+@@ -4785,6 +4794,8 @@ final class InstallPackageHelper {
+                     // from the sharedUserSetting on data, we should trust the sharedUserSetting
+                     // on /system, even if the application version on /system is smaller than
+                     // the version on /data.
++                    // The same if both have different signers, the version on /data couldn't be
++                    // an update of the system app.
+                     logCriticalInfo(Log.WARN,
+                             "System package enabled;"
+                                     + " name: " + pkgSetting.getPackageName()

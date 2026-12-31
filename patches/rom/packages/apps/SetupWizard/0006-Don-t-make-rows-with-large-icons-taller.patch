@@ -1,0 +1,18 @@
+Subject: [PATCH] Don't make rows with large icons taller
+
+The icon was made smaller, but its row still had the height of the original image.
+---
+diff --git a/app/src/main/res/layout/setup_items_switch.xml b/app/src/main/res/layout/setup_items_switch.xml
+index 54ff35b..444c0a2 100644
+--- a/app/src/main/res/layout/setup_items_switch.xml
++++ b/app/src/main/res/layout/setup_items_switch.xml
+@@ -20,7 +20,8 @@
+         <ImageView
+             android:id="@+id/sud_items_icon"
+             style="?attr/sudItemIconStyle"
+-            android:layout_height="wrap_content" />
++            android:layout_height="wrap_content"
++            android:adjustViewBounds="true" />
+ 
+     </FrameLayout>
+ 

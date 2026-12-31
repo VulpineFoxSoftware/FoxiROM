@@ -1,0 +1,118 @@
+Subject: [PATCH] Free the previews after the user left the app
+
+They kept more than 100 MB while the app was in the recent apps.
+---
+diff --git a/src_override/com/android/customization/picker/BackgroundActivityReleaser.java b/src_override/com/android/customization/picker/BackgroundActivityReleaser.java
+new file mode 100644
+index 0000000..ae84b67
+--- /dev/null
++++ b/src_override/com/android/customization/picker/BackgroundActivityReleaser.java
+@@ -0,0 +1,96 @@
++/*
++ * SPDX-License-Identifier: Apache-2.0
++ */
++package com.android.customization.picker;
++
++import android.app.Activity;
++import android.app.ActivityManager;
++import android.app.Application;
++import android.content.ComponentName;
++import android.content.Context;
++import android.os.Bundle;
++import android.os.Handler;
++import android.os.Looper;
++import android.os.SystemClock;
++
++import androidx.annotation.NonNull;
++import androidx.annotation.Nullable;
++
++import java.util.ArrayList;
++import java.util.List;
++
++/**
++ * The previews need more than 100 MB. This gives them back some time after the user left the app: Android saves the
++ * state of the activities and creates them again when the user comes back, like after a restart of the app.
++ */
++class BackgroundActivityReleaser implements Application.ActivityLifecycleCallbacks {
++
++    // If the user opens two other apps, Android freezes this one 10 seconds later, with all of its timers
++    private static final long DELAY_MS = 8_000;
++    private static final long TOO_LATE_MS = 12_000;
++
++    private final Context mContext;
++    private final Handler mHandler = new Handler(Looper.getMainLooper());
++    private final List<Activity> mStopped = new ArrayList<>();
++    private int mStarted = 0;
++    private long mStoppedAt;
++
++    BackgroundActivityReleaser(Context context) {
++        mContext = context;
++    }
++
++    @Override
++    public void onActivityStarted(@NonNull Activity activity) {
++        mStarted++;
++        mStopped.remove(activity);
++        mHandler.removeCallbacksAndMessages(null);
++    }
++
++    @Override
++    public void onActivityStopped(@NonNull Activity activity) {
++        mStarted--;
++        mStopped.add(activity);
++        if (mStarted == 0) {
++            mStoppedAt = SystemClock.elapsedRealtime();
++            mHandler.removeCallbacksAndMessages(null);
++            mHandler.postDelayed(this::release, DELAY_MS);
++        }
++    }
++
++    @Override
++    public void onActivityDestroyed(@NonNull Activity activity) {
++        mStopped.remove(activity);
++    }
++
++    private void release() {
++        // The timer was stopped, so the user probably comes back right now
++        if (SystemClock.elapsedRealtime() - mStoppedAt > TOO_LATE_MS) return;
++        if (isWaitingForOtherApp()) return;
++        for (Activity activity : new ArrayList<>(mStopped)) {
++            // Does nothing if it can't be restored
++            if (!activity.isFinishing()) activity.releaseInstance();
++        }
++    }
++
++    /** For example the photo picker, which has to give its result to the same activity. */
++    private boolean isWaitingForOtherApp() {
++        for (ActivityManager.AppTask task :
++                mContext.getSystemService(ActivityManager.class).getAppTasks()) {
++            ComponentName top = task.getTaskInfo().topActivity;
++            if (top != null && !top.getPackageName().equals(mContext.getPackageName())) return true;
++        }
++        return false;
++    }
++
++    @Override
++    public void onActivityCreated(@NonNull Activity activity, @Nullable Bundle state) {}
++
++    @Override
++    public void onActivityResumed(@NonNull Activity activity) {}
++
++    @Override
++    public void onActivityPaused(@NonNull Activity activity) {}
++
++    @Override
++    public void onActivitySaveInstanceState(@NonNull Activity activity, @NonNull Bundle state) {}
++}
+diff --git a/src_override/com/android/customization/picker/CustomizationPickerApplication.java b/src_override/com/android/customization/picker/CustomizationPickerApplication.java
+index f2000f6..5f7ea55 100644
+--- a/src_override/com/android/customization/picker/CustomizationPickerApplication.java
++++ b/src_override/com/android/customization/picker/CustomizationPickerApplication.java
+@@ -39,5 +39,7 @@ public class CustomizationPickerApplication extends Hilt_CustomizationPickerAppl
+ 
+         // Initialize the injector.
+         InjectorProvider.setInjector(mInjector);
++
++        registerActivityLifecycleCallbacks(new BackgroundActivityReleaser(this));
+     }
+ }

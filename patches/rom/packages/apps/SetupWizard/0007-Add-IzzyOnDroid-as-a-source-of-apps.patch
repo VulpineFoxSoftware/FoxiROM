@@ -1,0 +1,33 @@
+Subject: [PATCH] Add IzzyOnDroid and GitHub as sources of apps
+
+Only their names. foxirom/appsource downloads the apps. The part after ":" says where on GitHub.
+---
+diff --git a/app/src/main/java/org/foxirom/setupwizard/ComponentsActivity.kt b/app/src/main/java/org/foxirom/setupwizard/ComponentsActivity.kt
+index 0d0be97..d9e003b 100644
+--- a/app/src/main/java/org/foxirom/setupwizard/ComponentsActivity.kt
++++ b/app/src/main/java/org/foxirom/setupwizard/ComponentsActivity.kt
+@@ -288,7 +288,7 @@ class ComponentsActivity : BaseSetupWizardActivity() {
+     private fun confirmInstall(component: Component, remote: RemoteApp?) {
+         val message = buildList {
+             if (remote != null) {
+-                val source = component.sources[remote.source].let { SOURCE_NAMES[it] ?: it }
++                val source = component.sources[remote.source].substringBefore(':').let { SOURCE_NAMES[it] ?: it }
+                 add(
+                     if (remote.size < 0) getString(R.string.foxirom_component_download, source)
+                     else getString(R.string.foxirom_component_download_size, source, Formatter.formatShortFileSize(this@ComponentsActivity, remote.size))
+@@ -455,7 +455,14 @@ class ComponentsActivity : BaseSetupWizardActivity() {
+ 
+         /** Names aren't translated. */
+         private val SOURCE_NAMES =
+-            mapOf("google" to "Google Play", "fdroid" to "F-Droid", "microg" to "microG", "cleanapk" to "CleanAPK")
++            mapOf(
++                "google" to "Google Play",
++                "fdroid" to "F-Droid",
++                "izzyondroid" to "IzzyOnDroid",
++                "github" to "GitHub",
++                "microg" to "microG",
++                "cleanapk" to "CleanAPK",
++            )
+ 
+         /** For all instances: after a change of the display size a new one shows the page, but the work goes on. */
+         private val EXECUTOR = Executors.newSingleThreadExecutor()

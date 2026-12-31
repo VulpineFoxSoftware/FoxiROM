@@ -1,0 +1,144 @@
+Subject: [PATCH] Show the version of FoxiROM
+
+Below the version of LineageOS, in About phone and in Android version.
+---
+diff --git a/res/values/foxi_strings.xml b/res/values/foxi_strings.xml
+index eabed80..86f101f 100644
+--- a/res/values/foxi_strings.xml
++++ b/res/values/foxi_strings.xml
+@@ -3,6 +3,9 @@
+      SPDX-License-Identifier: Apache-2.0
+ -->
+ <resources>
++    <!-- About phone and Android version -->
++    <string name="foxirom_version">FoxiROM version</string>
++
+     <!-- Developer options: FoxiROM -->
+     <string name="foxirom_category" translatable="false">FoxiROM</string>
+     <string name="foxirom_allow_google_apex">Allow Google-signed APEX modules</string>
+diff --git a/res/xml/my_device_info.xml b/res/xml/my_device_info.xml
+index 9148a9d..08829c9 100644
+--- a/res/xml/my_device_info.xml
++++ b/res/xml/my_device_info.xml
+@@ -153,6 +153,16 @@
+             android:summary="@string/summary_placeholder"
+             settings:enableCopying="true"
+             settings:controller="com.android.settings.deviceinfo.firmwareversion.LineageVersionDetailPreferenceController"/>
++
++        <!-- FoxiROM version -->
++        <Preference
++            android:key="foxirom_version"
++            android:order="44"
++            android:title="@string/foxirom_version"
++            android:summary="@string/summary_placeholder"
++            android:selectable="false"
++            settings:enableCopying="true"
++            settings:controller="com.android.settings.deviceinfo.firmwareversion.FoxiVersionPreferenceController"/>
+     </PreferenceCategory>
+ 
+     <PreferenceCategory
+diff --git a/src/com/android/settings/deviceinfo/firmwareversion/FirmwareVersionScreen.kt b/src/com/android/settings/deviceinfo/firmwareversion/FirmwareVersionScreen.kt
+index 005827a..6f79db1 100644
+--- a/src/com/android/settings/deviceinfo/firmwareversion/FirmwareVersionScreen.kt
++++ b/src/com/android/settings/deviceinfo/firmwareversion/FirmwareVersionScreen.kt
+@@ -72,6 +72,7 @@ open class FirmwareVersionScreen : PreferenceScreenMixin, PreferenceSummaryProvi
+         preferenceHierarchy(context) {
+             +FirmwareVersionDetailPreference()
+             +LineageVersionDetailPreference()
++            +FoxiVersionPreference()
+             +SecurityPatchLevelPreference()
+             +LineageVendorSecurityPatchLevelPreference()
+             +MainlineModuleVersionPreference()
+diff --git a/src/com/android/settings/deviceinfo/firmwareversion/FoxiVersionPreference.kt b/src/com/android/settings/deviceinfo/firmwareversion/FoxiVersionPreference.kt
+new file mode 100644
+index 0000000..6988167
+--- /dev/null
++++ b/src/com/android/settings/deviceinfo/firmwareversion/FoxiVersionPreference.kt
+@@ -0,0 +1,54 @@
++/*
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++package com.android.settings.deviceinfo.firmwareversion
++
++import android.content.Context
++import android.os.SystemProperties
++import androidx.preference.Preference
++import com.android.settings.R
++import com.android.settingslib.metadata.PreferenceAvailabilityProvider
++import com.android.settingslib.metadata.PreferenceMetadata
++import com.android.settingslib.metadata.PreferenceSummaryProvider
++import com.android.settingslib.metadata.preferencesapi.preconditions.PreconditionStability
++import com.android.settingslib.preference.PreferenceBinding
++
++/** For the page "Android version". The page "About phone" uses [FoxiVersionPreferenceController]. */
++class FoxiVersionPreference :
++    PreferenceMetadata,
++    PreferenceSummaryProvider,
++    PreferenceAvailabilityProvider,
++    PreferenceBinding {
++
++    override val key: String
++        get() = "foxirom_version"
++
++    override val purpose: Int
++        get() = R.string.os_firmware_version_purpose
++
++    override val title: Int
++        get() = R.string.foxirom_version
++
++    override val indexable
++        get() = false
++
++    override val availabilityDescription = "The ROM must have been built with make-release.sh."
++
++    override fun getAvailabilityStability() = PreconditionStability.STABLE_UNTIL_APK_UPDATE
++
++    override fun isAvailable(context: Context) = getVersion().isNotEmpty()
++
++    override fun getSummary(context: Context): CharSequence = getVersion()
++
++    override fun bind(preference: Preference, metadata: PreferenceMetadata) {
++        super.bind(preference, metadata)
++        preference.isSelectable = false
++        preference.isCopyingEnabled = true
++    }
++
++    companion object {
++        /** Empty if the ROM wasn't built with make-release.sh. */
++        @JvmStatic fun getVersion(): String = SystemProperties.get("ro.foxirom.version")
++    }
++}
+diff --git a/src/com/android/settings/deviceinfo/firmwareversion/FoxiVersionPreferenceController.java b/src/com/android/settings/deviceinfo/firmwareversion/FoxiVersionPreferenceController.java
+new file mode 100644
+index 0000000..c61924f
+--- /dev/null
++++ b/src/com/android/settings/deviceinfo/firmwareversion/FoxiVersionPreferenceController.java
+@@ -0,0 +1,27 @@
++/*
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++package com.android.settings.deviceinfo.firmwareversion;
++
++import android.content.Context;
++
++import com.android.settings.core.BasePreferenceController;
++
++/** For the page "About phone". The page "Android version" uses {@link FoxiVersionPreference}. */
++public class FoxiVersionPreferenceController extends BasePreferenceController {
++
++    public FoxiVersionPreferenceController(Context context, String key) {
++        super(context, key);
++    }
++
++    @Override
++    public int getAvailabilityStatus() {
++        return FoxiVersionPreference.getVersion().isEmpty() ? UNSUPPORTED_ON_DEVICE : AVAILABLE;
++    }
++
++    @Override
++    public CharSequence getSummary() {
++        return FoxiVersionPreference.getVersion();
++    }
++}

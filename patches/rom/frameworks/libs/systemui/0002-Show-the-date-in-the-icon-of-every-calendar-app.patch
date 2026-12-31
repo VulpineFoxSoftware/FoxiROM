@@ -1,0 +1,239 @@
+Subject: [PATCH] Show the date in the icon of every calendar app
+
+Only the calendar of the ROM did. Supports the metadata of Google and of Nova Launcher.
+---
+diff --git a/iconloaderlib/src/com/android/launcher3/icons/CalendarIcons.kt b/iconloaderlib/src/com/android/launcher3/icons/CalendarIcons.kt
+new file mode 100644
+index 0000000..f3d11f7
+--- /dev/null
++++ b/iconloaderlib/src/com/android/launcher3/icons/CalendarIcons.kt
+@@ -0,0 +1,103 @@
++/*
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++package com.android.launcher3.icons
++
++import android.content.ComponentName
++import android.content.Context
++import android.content.Intent
++import android.content.pm.ActivityInfo
++import android.content.pm.ApplicationInfo
++import android.content.pm.PackageManager
++import android.content.res.Resources
++import android.content.res.Resources.ID_NULL
++import java.util.concurrent.ConcurrentHashMap
++
++/**
++ * Finds the calendar apps which have an icon for each day of the month. Their launcher activity has the resource id of an
++ * array with these icons as metadata.
++ *
++ * @param calendar the calendar of the ROM, where another activity can have the metadata
++ */
++class CalendarIcons(context: Context, private val calendar: ComponentName) {
++
++    private val packageManager = context.packageManager
++
++    /** Which array the app has, or [ID_NULL]. An update can change it, and also changes [sourceDir]. */
++    private class Entry(val sourceDir: String?, val arrayId: Int)
++
++    private val entries = ConcurrentHashMap<String, Entry>()
++
++    /** Does the icon of this app change every day? */
++    fun isDynamic(app: ApplicationInfo): Boolean = getArrayId(app) != ID_NULL
++
++    /** The resource id of the icon for [day], which starts with 0. [ID_NULL] if the app doesn't have one. */
++    fun getIconId(app: ApplicationInfo, resources: Resources, day: Int): Int {
++        val arrayId = getArrayId(app)
++        if (arrayId == ID_NULL) return ID_NULL
++        return try {
++            val icons = resources.obtainTypedArray(arrayId)
++            try {
++                if (day < icons.length()) icons.getResourceId(day, ID_NULL) else ID_NULL
++            } finally {
++                icons.recycle()
++            }
++        } catch (_: Resources.NotFoundException) {
++            ID_NULL
++        }
++    }
++
++    /** All apps with such an icon */
++    fun getPackages(): Set<String> =
++        (queryLaunchers(null).filter { getArrayId(it) != ID_NULL }.map { it.packageName } +
++                calendar.packageName)
++            .toSet()
++
++    private fun getArrayId(app: ApplicationInfo): Int {
++        entries[app.packageName]?.let { if (it.sourceDir == app.sourceDir) return it.arrayId }
++        val arrayId =
++            (queryLaunchers(app.packageName) + listOfNotNull(getCalendarActivity(app.packageName)))
++                .firstNotNullOfOrNull { activity -> getArrayId(activity).takeIf { it != ID_NULL } }
++                ?: ID_NULL
++        entries[app.packageName] = Entry(app.sourceDir, arrayId)
++        return arrayId
++    }
++
++    private fun getArrayId(activity: ActivityInfo): Int {
++        val metadata = activity.metaData ?: return ID_NULL
++        return metadata.getInt(activity.packageName + GOOGLE_KEY_SUFFIX, ID_NULL).takeIf {
++            it != ID_NULL
++        } ?: metadata.getInt(NOVA_KEY, ID_NULL)
++    }
++
++    private fun queryLaunchers(packageName: String?): List<ActivityInfo> =
++        packageManager
++            .queryIntentActivities(
++                Intent(Intent.ACTION_MAIN)
++                    .addCategory(Intent.CATEGORY_LAUNCHER)
++                    .setPackage(packageName),
++                PackageManager.GET_META_DATA,
++            )
++            .map { it.activityInfo }
++
++    private fun getCalendarActivity(packageName: String): ActivityInfo? {
++        if (packageName != calendar.packageName) return null
++        return try {
++            packageManager.getActivityInfo(
++                calendar,
++                PackageManager.MATCH_UNINSTALLED_PACKAGES or PackageManager.GET_META_DATA,
++            )
++        } catch (_: PackageManager.NameNotFoundException) {
++            null
++        }
++    }
++
++    companion object {
++        /** After the package name, for example com.google.android.calendar.dynamic_icons */
++        private const val GOOGLE_KEY_SUFFIX = ".dynamic_icons"
++
++        /** Made for Nova Launcher, many calendars have it */
++        private const val NOVA_KEY = "com.teslacoilsw.launcher.calendarIconArray"
++    }
++}
+diff --git a/iconloaderlib/src/com/android/launcher3/icons/IconProvider.java b/iconloaderlib/src/com/android/launcher3/icons/IconProvider.java
+index b2f3f2a..5caa845 100644
+--- a/iconloaderlib/src/com/android/launcher3/icons/IconProvider.java
++++ b/iconloaderlib/src/com/android/launcher3/icons/IconProvider.java
+@@ -33,7 +33,6 @@ import android.graphics.drawable.AdaptiveIconDrawable;
+ import android.graphics.drawable.Drawable;
+ import android.graphics.drawable.InsetDrawable;
+ import android.os.Build;
+-import android.os.Bundle;
+ import android.text.TextUtils;
+ import android.util.Log;
+ 
+@@ -56,10 +55,9 @@ public class IconProvider {
+     private static final boolean DEBUG = false;
+     public static final boolean ATLEAST_T = BuildCompat.isAtLeastT();
+ 
+-    private static final String ICON_METADATA_KEY_PREFIX = ".dynamic_icons";
+-
+     protected final Context mContext;
+-    private final ComponentName mCalendar;
++    @Nullable
++    private final CalendarIcons mCalendars;
+     private final ComponentName mClock;
+ 
+     @NonNull
+@@ -67,7 +65,8 @@ public class IconProvider {
+ 
+     public IconProvider(Context context) {
+         mContext = context;
+-        mCalendar = parseComponentOrNull(context, R.string.calendar_component_name);
++        ComponentName calendar = parseComponentOrNull(context, R.string.calendar_component_name);
++        mCalendars = calendar != null ? new CalendarIcons(context, calendar) : null;
+         mClock = parseComponentOrNull(context, R.string.clock_component_name);
+     }
+ 
+@@ -83,7 +82,7 @@ public class IconProvider {
+             return mSystemState;
+         }
+ 
+-        if (mCalendar != null && mCalendar.getPackageName().equals(appInfo.packageName)) {
++        if (mCalendars != null && mCalendars.isDynamic(appInfo)) {
+             return getApplicationInfoHash(appInfo).withAdditionalValues(Integer.toString(getDay()));
+         } else {
+             return getApplicationInfoHash(appInfo);
+@@ -131,9 +130,11 @@ public class IconProvider {
+         ThemeData td = getThemeDataForPackage(packageName);
+ 
+         Drawable icon = null;
+-        if (mCalendar != null && mCalendar.getPackageName().equals(packageName)) {
+-            icon = loadCalendarDrawable(iconDpi, td);
+-        } else if (mClock != null) {
++        if (mCalendars != null) {
++            // Any calendar app which has an icon for each day. Null for all others.
++            icon = loadCalendarDrawable(mCalendars, appInfo, iconDpi, td);
++        }
++        if (icon == null && mClock != null) {
+             // Any clock app which describes its icon, not only the one of the ROM. Null for all others.
+             icon = ClockDrawableWrapper.forPackage(mContext, packageName, iconDpi);
+         }
+@@ -191,15 +192,15 @@ public class IconProvider {
+     }
+ 
+     @TargetApi(Build.VERSION_CODES.TIRAMISU)
+-    private Drawable loadCalendarDrawable(int iconDpi, @Nullable ThemeData td) {
++    private Drawable loadCalendarDrawable(CalendarIcons calendars, ApplicationInfo appInfo,
++            int iconDpi, @Nullable ThemeData td) {
++        if (!calendars.isDynamic(appInfo)) {
++            return null;
++        }
+         PackageManager pm = mContext.getPackageManager();
+         try {
+-            final Bundle metadata = pm.getActivityInfo(
+-                    mCalendar,
+-                    PackageManager.GET_UNINSTALLED_PACKAGES | PackageManager.GET_META_DATA)
+-                    .metaData;
+-            final Resources resources = pm.getResourcesForApplication(mCalendar.getPackageName());
+-            final int id = getDynamicIconId(metadata, resources);
++            final Resources resources = pm.getResourcesForApplication(appInfo);
++            final int id = calendars.getIconId(appInfo, resources, getDay());
+             if (id != ID_NULL) {
+                 if (DEBUG) Log.d(TAG, "Got icon #" + id);
+                 Drawable drawable = resources.getDrawableForDensity(id, iconDpi, null /* theme */);
+@@ -219,10 +220,9 @@ public class IconProvider {
+                 }
+                 return drawable;
+             }
+-        } catch (PackageManager.NameNotFoundException e) {
++        } catch (NameNotFoundException | Resources.NotFoundException e) {
+             if (DEBUG) {
+-                Log.d(TAG, "Could not get activityinfo or resources for package: "
+-                        + mCalendar.getPackageName());
++                Log.d(TAG, "Could not get resources for package: " + appInfo.packageName);
+             }
+         }
+         return null;
+@@ -237,30 +237,6 @@ public class IconProvider {
+                 android.R.drawable.sym_def_app_icon, iconDpi));
+     }
+ 
+-    /**
+-     * @param metadata metadata of the default activity of Calendar
+-     * @param resources from the Calendar package
+-     * @return the resource id for today's Calendar icon; 0 if resources cannot be found.
+-     */
+-    private int getDynamicIconId(Bundle metadata, Resources resources) {
+-        if (metadata == null) {
+-            return ID_NULL;
+-        }
+-        String key = mCalendar.getPackageName() + ICON_METADATA_KEY_PREFIX;
+-        final int arrayId = metadata.getInt(key, ID_NULL);
+-        if (arrayId == ID_NULL) {
+-            return ID_NULL;
+-        }
+-        try {
+-            return resources.obtainTypedArray(arrayId).getResourceId(getDay(), ID_NULL);
+-        } catch (Resources.NotFoundException e) {
+-            if (DEBUG) {
+-                Log.d(TAG, "package defines '" + key + "' but corresponding array not found");
+-            }
+-            return ID_NULL;
+-        }
+-    }
+-
+     /**
+      * Refreshes the system state definition used to check the validity of an app icon. It
+      * incorporates all the properties that can affect the app icon like the list of enabled locale

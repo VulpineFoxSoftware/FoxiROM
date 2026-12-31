@@ -1,0 +1,32 @@
+Subject: [PATCH] Remove the switch for the notes role
+
+It is always on now, see RolesOverlay in frameworks/base.
+---
+diff --git a/res/xml/development_settings.xml b/res/xml/development_settings.xml
+index 3961283..bb30cd6 100644
+--- a/res/xml/development_settings.xml
++++ b/res/xml/development_settings.xml
+@@ -636,11 +636,6 @@
+             android:title="@string/disable_phantom_process_monitor_title"
+             android:summary="@string/disable_phantom_process_monitor_summary" />
+ 
+-        <SwitchPreferenceCompat
+-            android:key="force_enable_notes_role"
+-            android:title="@string/enable_notes_role_title"
+-            android:summary="@string/enable_notes_role_summary" />
+-
+         <SwitchPreferenceCompat
+             android:key="enable_webapp_minter"
+             android:title="@string/enable_webapp_minter_title"
+diff --git a/src/com/android/settings/development/DevelopmentSettingsDashboardFragment.java b/src/com/android/settings/development/DevelopmentSettingsDashboardFragment.java
+index 3fd068f..48d59f9 100644
+--- a/src/com/android/settings/development/DevelopmentSettingsDashboardFragment.java
++++ b/src/com/android/settings/development/DevelopmentSettingsDashboardFragment.java
+@@ -621,7 +621,6 @@ public class DevelopmentSettingsDashboardFragment extends RestrictedDashboardFra
+         controllers.add(new StylusHandwritingPreferenceController(context));
+         controllers.add(new IngressRateLimitPreferenceController((context)));
+         controllers.add(new PhantomProcessPreferenceController(context));
+-        controllers.add(new ForceEnableNotesRolePreferenceController(context));
+         controllers.add(new GrammaticalGenderPreferenceController(context));
+         controllers.add(new SensitiveContentProtectionPreferenceController(context));
+         controllers.add(new ShadeDisplayAwarenessPreferenceController(context));

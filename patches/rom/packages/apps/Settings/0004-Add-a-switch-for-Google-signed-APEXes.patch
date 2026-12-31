@@ -1,0 +1,116 @@
+Subject: [PATCH] Add a switch for Google signed APEXes
+
+It is in a new FoxiROM category of the developer options.
+---
+diff --git a/res/values/foxi_strings.xml b/res/values/foxi_strings.xml
+new file mode 100644
+index 0000000..fe9112a
+--- /dev/null
++++ b/res/values/foxi_strings.xml
+@@ -0,0 +1,11 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++     SPDX-License-Identifier: Apache-2.0
++-->
++<resources>
++    <!-- Developer options: FoxiROM -->
++    <string name="foxirom_category" translatable="false">FoxiROM</string>
++    <string name="foxirom_allow_google_apex">Allow Google-signed APEX modules</string>
++    <string name="foxirom_allow_google_apex_summary">Lets system modules (APEX) signed by Google replace the ones of this ROM, for example from Google Play system updates. When turned off, the modules of the ROM are used again. Changes apply after a restart.</string>
++    <string name="foxirom_allow_google_apex_summary_no_keys">Not available, because this build doesn\'t contain Google\'s keys</string>
++</resources>
+diff --git a/res/xml/development_settings.xml b/res/xml/development_settings.xml
+index 9867b26..eb995b8 100644
+--- a/res/xml/development_settings.xml
++++ b/res/xml/development_settings.xml
+@@ -748,4 +748,15 @@
+             android:defaultValue="true"
+             android:summary="@string/stylus_handwriting_summary" />
+     </PreferenceCategory>
++
++    <PreferenceCategory
++        android:key="foxirom_category"
++        android:title="@string/foxirom_category"
++        android:order="1600">
++
++        <SwitchPreferenceCompat
++            android:key="foxirom_allow_google_apex"
++            android:title="@string/foxirom_allow_google_apex"
++            android:summary="@string/foxirom_allow_google_apex_summary" />
++    </PreferenceCategory>
+ </PreferenceScreen>
+diff --git a/src/com/android/settings/development/DevelopmentSettingsDashboardFragment.java b/src/com/android/settings/development/DevelopmentSettingsDashboardFragment.java
+index 0d6ff75..6c8bf8f 100644
+--- a/src/com/android/settings/development/DevelopmentSettingsDashboardFragment.java
++++ b/src/com/android/settings/development/DevelopmentSettingsDashboardFragment.java
+@@ -626,6 +626,7 @@ public class DevelopmentSettingsDashboardFragment extends RestrictedDashboardFra
+         controllers.add(new SensitiveContentProtectionPreferenceController(context));
+         controllers.add(new ShadeDisplayAwarenessPreferenceController(context));
+         controllers.add(new TextCursorBlinkRatePreferenceController(context));
++        controllers.add(new GoogleApexPreferenceController(context));
+ 
+         return controllers;
+     }
+diff --git a/src/com/android/settings/development/GoogleApexPreferenceController.java b/src/com/android/settings/development/GoogleApexPreferenceController.java
+new file mode 100644
+index 0000000..a5376c9
+--- /dev/null
++++ b/src/com/android/settings/development/GoogleApexPreferenceController.java
+@@ -0,0 +1,57 @@
++/*
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++package com.android.settings.development;
++
++import android.content.Context;
++import android.os.UserManager;
++
++import androidx.preference.Preference;
++import androidx.preference.TwoStatePreference;
++
++import com.android.internal.content.GoogleApexKeys;
++import com.android.settings.R;
++import com.android.settings.core.PreferenceControllerMixin;
++import com.android.settingslib.development.DeveloperOptionsPreferenceController;
++
++/** Lets Google signed APEXes replace the ones of the ROM, after a restart. */
++public class GoogleApexPreferenceController extends DeveloperOptionsPreferenceController
++        implements Preference.OnPreferenceChangeListener, PreferenceControllerMixin {
++
++    private static final String PREF_KEY = "foxirom_allow_google_apex";
++
++    public GoogleApexPreferenceController(Context context) {
++        super(context);
++    }
++
++    @Override
++    public String getPreferenceKey() {
++        return PREF_KEY;
++    }
++
++    @Override
++    public boolean onPreferenceChange(Preference preference, Object newValue) {
++        GoogleApexKeys.setAllowed((Boolean) newValue);
++        return true;
++    }
++
++    @Override
++    public void updateState(Preference preference) {
++        final boolean available = GoogleApexKeys.isAvailable();
++        ((TwoStatePreference) preference).setChecked(GoogleApexKeys.isAllowed());
++        preference.setSummary(available ? R.string.foxirom_allow_google_apex_summary
++                : R.string.foxirom_allow_google_apex_summary_no_keys);
++        preference.setEnabled(available && preference.isEnabled() && isAdminUser());
++    }
++
++    @Override
++    protected void onDeveloperOptionsSwitchEnabled() {
++        super.onDeveloperOptionsSwitchEnabled();
++        updateState(mPreference);
++    }
++
++    private boolean isAdminUser() {
++        return mContext.getSystemService(UserManager.class).isAdminUser();
++    }
++}

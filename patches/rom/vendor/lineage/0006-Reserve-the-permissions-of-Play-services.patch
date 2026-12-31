@@ -1,0 +1,46 @@
+Subject: [PATCH] Reserve the permissions of Play services
+
+FakeGSF defines them, so that no other app can do it before the user installs Play services. Needs "Let Play services
+take the permissions of FakeGSF" in frameworks/base, otherwise Play services can't be installed.
+---
+diff --git a/play-services/fake-gsf/AndroidManifest.xml b/play-services/fake-gsf/AndroidManifest.xml
+index 2c79b17..784a144 100644
+--- a/play-services/fake-gsf/AndroidManifest.xml
++++ b/play-services/fake-gsf/AndroidManifest.xml
+@@ -1,10 +1,33 @@
+ <?xml version="1.0" encoding="utf-8"?>
+-<!-- No permissions here: Play services defines the ones which are still used. If this app did, they
+-     would belong to the ROM's key, and Google's apps wouldn't get them.
+-     No sharedUserId either: all apps which use the same one need the same key. -->
++<!-- No sharedUserId here: all apps which use the same one need the same key. -->
+ <manifest xmlns:android="http://schemas.android.com/apk/res/android"
+     package="com.google.android.gsf">
+ 
++    <!-- The permissions which both Google's GSF and Play services define. No other app can use the
++         names, only Play services can take them (MicrogUtils.canTakePermissions). Only add ones which
++         Play services define too: the others would stay with the ROM's key. -->
++    <permission android:name="com.google.android.gtalkservice.permission.GTALK_SERVICE"
++        android:label="Connect to Google\'s message service"
++        android:protectionLevel="signature" />
++    <permission android:name="com.google.android.c2dm.permission.SEND"
++        android:label="Deliver push messages to apps"
++        android:protectionLevel="signatureOrSystem" />
++    <permission android:name="com.google.android.c2dm.permission.RECEIVE"
++        android:label="Receive push messages"
++        android:protectionLevel="normal" />
++    <permission android:name="com.android.vending.INTENT_VENDING_ONLY"
++        android:label="Ask the Play Store to install or remove apps"
++        android:protectionLevel="signature" />
++    <permission android:name="com.google.android.providers.settings.permission.WRITE_GSETTINGS"
++        android:label="Change Google settings"
++        android:protectionLevel="signature" />
++    <permission android:name="com.google.android.providers.gsf.permission.READ_GSERVICES"
++        android:label="Read the configuration of Google services"
++        android:protectionLevel="normal" />
++    <permission android:name="com.google.android.providers.gsf.permission.WRITE_GSERVICES"
++        android:label="Change the configuration of Google services"
++        android:protectionLevel="signature" />
++
+     <application
+         android:allowBackup="false"
+         android:forceQueryable="true"

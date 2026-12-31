@@ -1,0 +1,45 @@
+Subject: [PATCH] Show Google's signature for FakeGSF
+
+FakeGSF in vendor/lineage is our empty replacement of Google Services Framework. Apps which ask for its signature get
+Google's, like for microG. Only for an app on a system partition.
+---
+diff --git a/core/java/com/android/internal/content/MicrogUtils.java b/core/java/com/android/internal/content/MicrogUtils.java
+index eb829c752..c0807edfc 100644
+--- a/core/java/com/android/internal/content/MicrogUtils.java
++++ b/core/java/com/android/internal/content/MicrogUtils.java
+@@ -16,6 +16,7 @@ import android.content.pm.SigningDetails;
+ import android.os.Bundle;
+ import android.text.TextUtils;
+ 
++import com.android.internal.pm.parsing.pkg.AndroidPackageLegacyUtils;
+ import com.android.server.pm.pkg.AndroidPackage;
+ 
+ /**
+@@ -65,12 +66,27 @@ public final class MicrogUtils {
+                 && signingDetails != null && signingDetails.hasCertificate(FAKE_SIGNATURE);
+     }
+ 
++    /**
++     * Whether the package is FakeGSF, the ROM's empty replacement of Google Services Framework.
++     * Only true on a system partition, and never for the original.
++     */
++    private static boolean isFakeGsf(@NonNull AndroidPackage pkg) {
++        SigningDetails signingDetails = pkg.getSigningDetails();
++        return "com.google.android.gsf".equals(pkg.getPackageName())
++                && AndroidPackageLegacyUtils.isSystem(pkg)
++                && signingDetails != null && !signingDetails.hasCertificate(FAKE_SIGNATURE);
++    }
++
+     /**
+      * Returns the signature requested via the package's fake-signature metadata, or null if the
+      * package isn't microG signed or the requested signature isn't {@link #FAKE_SIGNATURE}.
++     * FakeGSF doesn't need to request it.
+      */
+     @Nullable
+     public static Signature getFakeSignature(@NonNull AndroidPackage pkg) {
++        if (isFakeGsf(pkg)) {
++            return FAKE_SIGNATURE;
++        }
+         if (!isMicrogSigned(pkg)) {
+             return null;
+         }

@@ -1,0 +1,117 @@
+Subject: [PATCH] Don't crash Play services at boot
+
+Three parts of it expect to be in a system app, and each crash costs battery. Now they get an empty answer:
+- statistics: statsd is hidden from apps in /data by SELinux
+- links of apps: Android's own app verifies them
+- hidden settings: only system apps can read them
+---
+diff --git a/core/java/android/os/StatsServiceManager.java b/core/java/android/os/StatsServiceManager.java
+index de07e928f..0d7d133ff 100644
+--- a/core/java/android/os/StatsServiceManager.java
++++ b/core/java/android/os/StatsServiceManager.java
+@@ -55,7 +55,13 @@ public class StatsServiceManager {
+          */
+         @Nullable
+         public IBinder get() {
+-            return ServiceManager.getService(mServiceName);
++            final IBinder service = ServiceManager.getService(mServiceName);
++            if (service == null && Process.isApplicationUid(Process.myUid())) {
++                // SELinux hides it from apps in /data. StatsManager doesn't expect that, and
++                // Play services would crash at every boot.
++                return new EmptyService();
++            }
++            return service;
+         }
+ 
+         /**
+@@ -83,6 +89,21 @@ public class StatsServiceManager {
+         }
+     }
+ 
++    /** Accepts all calls, but does nothing. All results are 0 or empty. */
++    private static final class EmptyService extends Binder {
++        @Override
++        protected boolean onTransact(int code, @NonNull Parcel data, @Nullable Parcel reply,
++                int flags) throws RemoteException {
++            if (code < FIRST_CALL_TRANSACTION || code > LAST_CALL_TRANSACTION) {
++                return super.onTransact(code, data, reply, flags);
++            }
++            if (reply != null) {
++                reply.writeNoException();
++            }
++            return true;
++        }
++    }
++
+     /**
+      * See {@link ServiceRegisterer#getOrThrow()}
+      */
+diff --git a/core/java/android/provider/Settings.java b/core/java/android/provider/Settings.java
+index ad6fdb92f..510e6b6c8 100644
+--- a/core/java/android/provider/Settings.java
++++ b/core/java/android/provider/Settings.java
+@@ -109,6 +109,7 @@ import android.view.WindowManager.LayoutParams;
+ import android.widget.Editor;
+ 
+ import com.android.internal.annotations.GuardedBy;
++import com.android.internal.content.MicrogUtils;
+ import com.android.internal.content.RecentsApps;
+ import com.android.internal.util.Preconditions;
+ 
+@@ -3905,6 +3906,12 @@ public final class Settings {
+             // still be regarded as readable.
+             if (!isCallerExemptFromReadableRestriction() && mAllFields.contains(name)) {
+                 if (!mReadableFields.contains(name)) {
++                    if (MicrogUtils.isMicrogPackageName(ActivityThread.currentPackageName())) {
++                        // Google's apps expect to be system apps, and would crash. For them it's
++                        // like nobody has ever changed this setting.
++                        Log.w(TAG, "Settings key " + name + " is not readable, returning null");
++                        return null;
++                    }
+                     throw new SecurityException(
+                             "Settings key: <" + name + "> is not readable. From S+, settings keys "
+                                     + "annotated with @hide are restricted to system_server and "
+diff --git a/core/java/com/android/internal/content/MicrogUtils.java b/core/java/com/android/internal/content/MicrogUtils.java
+index 665d0ce23..859e80570 100644
+--- a/core/java/com/android/internal/content/MicrogUtils.java
++++ b/core/java/com/android/internal/content/MicrogUtils.java
+@@ -37,7 +37,8 @@ public final class MicrogUtils {
+ 
+     public static native boolean isDebuggable();
+ 
+-    private static boolean isMicrogPackageName(@Nullable String packageName) {
++    /** Only the name. Everyone can use it, so don't give an app more rights because of it. */
++    public static boolean isMicrogPackageName(@Nullable String packageName) {
+         return COMPANION_PACKAGE_NAME.equals(packageName)
+                 || SERVICES_PACKAGE_NAME.equals(packageName);
+     }
+diff --git a/services/core/java/com/android/server/pm/verify/domain/DomainVerificationService.java b/services/core/java/com/android/server/pm/verify/domain/DomainVerificationService.java
+index dee678e4d..b69213fc4 100644
+--- a/services/core/java/com/android/server/pm/verify/domain/DomainVerificationService.java
++++ b/services/core/java/com/android/server/pm/verify/domain/DomainVerificationService.java
+@@ -48,6 +48,7 @@ import android.content.pm.verify.domain.DomainVerificationState;
+ import android.content.pm.verify.domain.DomainVerificationUserState;
+ import android.content.pm.verify.domain.IDomainVerificationManager;
+ import android.net.Uri;
++import android.os.Binder;
+ import android.os.Bundle;
+ import android.os.UserHandle;
+ import android.util.ArrayMap;
+@@ -327,7 +328,16 @@ public class DomainVerificationService extends SystemService
+ 
+     @NonNull
+     public List<String> queryValidVerificationPackageNames() {
+-        mEnforcer.assertApprovedVerifier(mConnection.getCallingUid(), mProxy);
++        final int callingUid = mConnection.getCallingUid();
++        if (UserHandle.isApp(callingUid) && !mProxy.isCallerVerifier(callingUid)
++                && getContext().checkPermission(
++                        android.Manifest.permission.DOMAIN_VERIFICATION_AGENT,
++                        Binder.getCallingPid(), callingUid) == PackageManager.PERMISSION_GRANTED) {
++            // It could be the verifier, but Android has chosen another one. So there is nothing to
++            // verify for it. Play services would crash because of an exception.
++            return new ArrayList<>();
++        }
++        mEnforcer.assertApprovedVerifier(callingUid, mProxy);
+         List<String> packageNames = new ArrayList<>();
+         synchronized (mLock) {
+             int size = mAttachedPkgStates.size();

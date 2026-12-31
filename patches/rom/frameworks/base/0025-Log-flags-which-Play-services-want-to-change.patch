@@ -1,0 +1,96 @@
+Subject: [PATCH] Log flags which Play services want to change
+
+Google can change flags of the system from its servers, through Play services. This ROM doesn't allow that. Before, each
+try gave an error with a long stack trace, but without the name of the flag. Now the answer is that such changes are
+turned off, and the log has each flag which would really change. To see them: adb logcat -s PlayServicesFlags
+---
+diff --git a/packages/SettingsProvider/src/com/android/providers/settings/SettingsProvider.java b/packages/SettingsProvider/src/com/android/providers/settings/SettingsProvider.java
+index 8ddd1673e..85e356141 100644
+--- a/packages/SettingsProvider/src/com/android/providers/settings/SettingsProvider.java
++++ b/packages/SettingsProvider/src/com/android/providers/settings/SettingsProvider.java
+@@ -127,6 +127,7 @@ import android.util.proto.ProtoOutputStream;
+ import com.android.internal.accessibility.util.AccessibilityUtils;
+ import com.android.internal.annotations.GuardedBy;
+ import com.android.internal.annotations.VisibleForTesting;
++import com.android.internal.content.MicrogUtils;
+ import com.android.internal.content.PackageMonitor;
+ import com.android.internal.display.BrightnessUtils;
+ import com.android.internal.display.RefreshRateSettingsUtils;
+@@ -160,6 +161,7 @@ import java.util.HashMap;
+ import java.util.HashSet;
+ import java.util.List;
+ import java.util.Map;
++import java.util.Objects;
+ import java.util.Set;
+ import java.util.regex.Pattern;
+ 
+@@ -1280,11 +1282,69 @@ public class SettingsProvider extends ContentProvider {
+     }
+ 
+ 
++    /** What we have logged already since the start: the flags and the values they should get. */
++    @GuardedBy("mLock")
++    private final Map<String, String> mRefusedFlags = new HashMap<>();
++
++    /**
++     * Play services get flags for the system from Google's servers. They have no permission to set
++     * them here, so that nobody can change the ROM from outside.
++     */
++    private boolean isPlayServicesWithoutPermission() {
++        final Context context = getContext();
++        if (context.checkCallingOrSelfPermission(Manifest.permission.WRITE_DEVICE_CONFIG)
++                == PackageManager.PERMISSION_GRANTED
++                || context.checkCallingOrSelfPermission(
++                        Manifest.permission.WRITE_ALLOWLISTED_DEVICE_CONFIG)
++                == PackageManager.PERMISSION_GRANTED) {
++            return false;
++        }
++        final String callingPackage = resolveCallingPackage();
++        final int userId = UserHandle.getCallingUserId();
++        final long identity = Binder.clearCallingIdentity();
++        try {
++            return MicrogUtils.isMicrogServices(context, callingPackage, userId);
++        } finally {
++            Binder.restoreCallingIdentity(identity);
++        }
++    }
++
++    /** Logs each change once, but no flags which have the wanted value already. */
++    private void logRefusedFlags(String prefix, Map<String, String> keyValues) {
++        synchronized (mLock) {
++            final Map<String, String> current = getAllConfigFlags(prefix);
++            for (Map.Entry<String, String> flag : keyValues.entrySet()) {
++                final String name = flag.getKey();
++                final String value = flag.getValue();
++                if (Objects.equals(current.get(name), value)
++                        || (mRefusedFlags.containsKey(name)
++                                && Objects.equals(mRefusedFlags.get(name), value))) {
++                    continue;
++                }
++                mRefusedFlags.put(name, value);
++                Slog.i("PlayServicesFlags", "Not changed: " + name + " from "
++                        + shorten(current.get(name)) + " to " + shorten(value));
++            }
++        }
++    }
++
++    private static String shorten(String value) {
++        if (value == null) {
++            return "(not set)";
++        }
++        return value.length() <= 200 ? value : value.substring(0, 200) + "...";
++    }
++
+     private @SetAllResult int setAllConfigSettings(String prefix, Map<String, String> keyValues) {
+         if (DEBUG) {
+             Slog.v(LOG_TAG, "setAllConfigSettings for prefix: " + prefix);
+         }
+ 
++        if (isPlayServicesWithoutPermission()) {
++            logRefusedFlags(prefix, keyValues);
++            // The normal answer if changes by the server are turned off
++            return SET_ALL_RESULT_DISABLED;
++        }
+         enforceDeviceConfigWritePermission(getContext(), keyValues.keySet());
+         final String callingPackage = resolveCallingPackage();
+ 

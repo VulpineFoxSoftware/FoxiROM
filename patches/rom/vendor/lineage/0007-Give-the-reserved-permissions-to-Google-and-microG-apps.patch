@@ -1,0 +1,78 @@
+Subject: [PATCH] Give the reserved permissions to Google and microG apps
+
+The signature permissions of FakeGSF have the key of the ROM. Apps signed by Google or microG get them too, like they
+would from Play services.
+---
+diff --git a/play-services/Android.bp b/play-services/Android.bp
+index 59493e5..6b1359a 100644
+--- a/play-services/Android.bp
++++ b/play-services/Android.bp
+@@ -23,6 +23,7 @@ java_library {
+ android_app {
+     name: "GoogleServicesFramework",
+     manifest: "fake-gsf/AndroidManifest.xml",
++    resource_dirs: ["fake-gsf/res"],
+     sdk_version: "current",
+     system_ext_specific: true,
+     privileged: true,
+diff --git a/play-services/fake-gsf/AndroidManifest.xml b/play-services/fake-gsf/AndroidManifest.xml
+index 784a144..8615922 100644
+--- a/play-services/fake-gsf/AndroidManifest.xml
++++ b/play-services/fake-gsf/AndroidManifest.xml
+@@ -5,28 +5,34 @@
+ 
+     <!-- The permissions which both Google's GSF and Play services define. No other app can use the
+          names, only Play services can take them (MicrogUtils.canTakePermissions). Only add ones which
+-         Play services define too: the others would stay with the ROM's key. -->
++         Play services define too: the others would stay with the ROM's key.
++         Until then, apps with the key of Google or microG get the signature ones too. -->
+     <permission android:name="com.google.android.gtalkservice.permission.GTALK_SERVICE"
+         android:label="Connect to Google\'s message service"
+-        android:protectionLevel="signature" />
++        android:knownCerts="@array/play_services_certs"
++        android:protectionLevel="signature|knownSigner" />
+     <permission android:name="com.google.android.c2dm.permission.SEND"
+         android:label="Deliver push messages to apps"
+-        android:protectionLevel="signatureOrSystem" />
++        android:knownCerts="@array/play_services_certs"
++        android:protectionLevel="signature|privileged|knownSigner" />
+     <permission android:name="com.google.android.c2dm.permission.RECEIVE"
+         android:label="Receive push messages"
+         android:protectionLevel="normal" />
+     <permission android:name="com.android.vending.INTENT_VENDING_ONLY"
+         android:label="Ask the Play Store to install or remove apps"
+-        android:protectionLevel="signature" />
++        android:knownCerts="@array/play_services_certs"
++        android:protectionLevel="signature|knownSigner" />
+     <permission android:name="com.google.android.providers.settings.permission.WRITE_GSETTINGS"
+         android:label="Change Google settings"
+-        android:protectionLevel="signature" />
++        android:knownCerts="@array/play_services_certs"
++        android:protectionLevel="signature|knownSigner" />
+     <permission android:name="com.google.android.providers.gsf.permission.READ_GSERVICES"
+         android:label="Read the configuration of Google services"
+         android:protectionLevel="normal" />
+     <permission android:name="com.google.android.providers.gsf.permission.WRITE_GSERVICES"
+         android:label="Change the configuration of Google services"
+-        android:protectionLevel="signature" />
++        android:knownCerts="@array/play_services_certs"
++        android:protectionLevel="signature|knownSigner" />
+ 
+     <application
+         android:allowBackup="false"
+diff --git a/play-services/fake-gsf/res/values/arrays.xml b/play-services/fake-gsf/res/values/arrays.xml
+new file mode 100644
+index 0000000..6b91284
+--- /dev/null
++++ b/play-services/fake-gsf/res/values/arrays.xml
+@@ -0,0 +1,10 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <!-- SHA-256 of the certificates in MicrogUtils -->
++    <string-array name="play_services_certs" translatable="false">
++        <!-- Google (FAKE_SIGNATURE) -->
++        <item>f0fd6c5b410f25cb25c3b53346c8972fae30f8ee7411df910480ad6b2d60db83</item>
++        <!-- microG (REAL_SIGNATURE) -->
++        <item>9bd06727e62796c0130eb6dab39b73157451582cbd138e86c468acc395d14165</item>
++    </string-array>
++</resources>

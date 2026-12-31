@@ -1,0 +1,30 @@
+Subject: [PATCH] Turn off the statistics by default
+
+Only the default if the setting doesn't exist, the user can still turn them on.
+---
+diff --git a/res/xml/anonymous_stats.xml b/res/xml/anonymous_stats.xml
+index e3286f5..31c8b5d 100644
+--- a/res/xml/anonymous_stats.xml
++++ b/res/xml/anonymous_stats.xml
+@@ -14,7 +14,7 @@
+             android:key="stats_collection"
+             android:title="@string/stats_collection_title"
+             android:summary="@string/stats_collection_summary"
+-            android:defaultValue="true" />
++            android:defaultValue="false" />
+ 
+     <Preference
+         android:title="@string/preview_data_title"
+diff --git a/src/org/lineageos/lineageparts/lineagestats/Utilities.java b/src/org/lineageos/lineageparts/lineagestats/Utilities.java
+index 4520e53..3a84a51 100644
+--- a/src/org/lineageos/lineageparts/lineagestats/Utilities.java
++++ b/src/org/lineageos/lineageparts/lineagestats/Utilities.java
+@@ -86,7 +86,7 @@ public class Utilities {
+      */
+     public static boolean isStatsCollectionEnabled(Context context) {
+         return LineageSettings.Secure.getInt(context.getContentResolver(),
+-                LineageSettings.Secure.STATS_COLLECTION, 1) != 0;
++                LineageSettings.Secure.STATS_COLLECTION, 0) != 0;
+     }
+ 
+     /**

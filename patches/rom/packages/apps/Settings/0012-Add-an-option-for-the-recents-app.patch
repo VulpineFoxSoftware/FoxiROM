@@ -1,0 +1,294 @@
+Subject: [PATCH] Add an option for the recents app
+
+It is a page in the list of default apps, through an entry which PermissionController already supports. It only appears
+if there is another app to choose.
+---
+diff --git a/AndroidManifest.xml b/AndroidManifest.xml
+index e45bc1b..abf7222 100644
+--- a/AndroidManifest.xml
++++ b/AndroidManifest.xml
+@@ -4172,6 +4172,22 @@
+                        android:value="@string/menu_key_notifications"/>
+         </activity>
+ 
++        <!-- An entry in the list of default apps, see RecentsAppPicker -->
++        <activity
++            android:name="Settings$RecentsAppActivity"
++            android:enabled="false"
++            android:exported="true"
++            android:label="@string/foxirom_recents_app">
++            <intent-filter android:priority="1">
++                <action android:name="android.settings.MANAGE_MORE_DEFAULT_APPS_SETTINGS" />
++                <category android:name="android.intent.category.DEFAULT" />
++            </intent-filter>
++            <meta-data android:name="com.android.settings.FRAGMENT_CLASS"
++                       android:value="com.android.settings.applications.defaultapps.RecentsAppPicker" />
++            <meta-data android:name="com.android.settings.HIGHLIGHT_MENU_KEY"
++                       android:value="@string/menu_key_apps"/>
++        </activity>
++
+         <activity
+             android:name="Settings$VrListenersSettingsActivity"
+             android:exported="true"
+diff --git a/res/values/foxi_strings.xml b/res/values/foxi_strings.xml
+index 86f101f..7e6b2c1 100644
+--- a/res/values/foxi_strings.xml
++++ b/res/values/foxi_strings.xml
+@@ -6,6 +6,15 @@
+     <!-- About phone and Android version -->
+     <string name="foxirom_version">FoxiROM version</string>
+ 
++    <!-- Default apps: recents app -->
++    <string name="foxirom_recents_app">Recent apps and gestures</string>
++    <string name="foxirom_recents_app_description">The app which shows your recent apps and handles the gestures. It can be a different one than your home app.</string>
++    <string name="foxirom_recents_app_fallback">%1$s doesn\'t work at the moment, so %2$s is used</string>
++    <string name="foxirom_recents_app_confirm_title">Use %1$s?</string>
++    <string name="foxirom_recents_app_confirm_message">%1$s will show your recent apps and handle the gestures. For this it can see everything on your screen and all your touches. If it stops working, %2$s takes over.\n\nYour device restarts now. Your home app doesn\'t change, you can choose it in the default apps.</string>
++    <string name="foxirom_recents_app_confirm_default">Your device restarts now.</string>
++    <string name="foxirom_recents_app_restart">Restart</string>
++
+     <!-- Developer options: FoxiROM -->
+     <string name="foxirom_category" translatable="false">FoxiROM</string>
+     <string name="foxirom_allow_google_apex">Allow Google-signed APEX modules</string>
+diff --git a/res/xml/foxirom_recents_app_settings.xml b/res/xml/foxirom_recents_app_settings.xml
+new file mode 100644
+index 0000000..43feba4
+--- /dev/null
++++ b/res/xml/foxirom_recents_app_settings.xml
+@@ -0,0 +1,7 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++     SPDX-License-Identifier: Apache-2.0
++-->
++<PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android"
++    android:key="foxirom_recents_app_settings"
++    android:title="@string/foxirom_recents_app" />
+diff --git a/src/com/android/settings/Settings.java b/src/com/android/settings/Settings.java
+index 5562158..8bf486f 100644
+--- a/src/com/android/settings/Settings.java
++++ b/src/com/android/settings/Settings.java
+@@ -435,6 +435,8 @@ public class Settings extends SettingsActivity {
+     public static class NotificationAppListActivity extends SettingsActivity { /* empty */ }
+     public static class NotificationExcludeSummarizationActivity extends SettingsActivity { /* empty */ }
+     public static class NotificationExcludeClassificationActivity extends SettingsActivity { /* empty */ }
++    /** Activity to choose the app for the recent apps and the gestures */
++    public static class RecentsAppActivity extends SettingsActivity { /* empty */ }
+     /** Activity to manage Cloned Apps page */
+     public static class ClonedAppsListActivity extends SettingsActivity { /* empty */ }
+     /** Activity to manage Aspect Ratio app list page */
+diff --git a/src/com/android/settings/applications/DefaultAppsPreferenceController.java b/src/com/android/settings/applications/DefaultAppsPreferenceController.java
+index 6320db6..5b25361 100644
+--- a/src/com/android/settings/applications/DefaultAppsPreferenceController.java
++++ b/src/com/android/settings/applications/DefaultAppsPreferenceController.java
+@@ -29,6 +29,7 @@ import androidx.core.text.BidiFormatter;
+ import androidx.preference.Preference;
+ import androidx.preference.PreferenceScreen;
+ 
++import com.android.settings.applications.defaultapps.RecentsAppPicker;
+ import com.android.settings.core.BasePreferenceController;
+ import com.android.settingslib.applications.AppUtils;
+ 
+@@ -60,6 +61,7 @@ public class DefaultAppsPreferenceController extends BasePreferenceController {
+         if (pref != null) {
+             pref.setIntent(new Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)
+                     .setPackage(mPackageManager.getPermissionControllerPackageName()));
++            RecentsAppPicker.updateActivityState(mContext);
+         }
+     }
+ 
+diff --git a/src/com/android/settings/applications/defaultapps/RecentsAppPicker.java b/src/com/android/settings/applications/defaultapps/RecentsAppPicker.java
+new file mode 100644
+index 0000000..4c0bcd4
+--- /dev/null
++++ b/src/com/android/settings/applications/defaultapps/RecentsAppPicker.java
+@@ -0,0 +1,170 @@
++/*
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++package com.android.settings.applications.defaultapps;
++
++import android.app.settings.SettingsEnums;
++import android.content.ComponentName;
++import android.content.Context;
++import android.content.Intent;
++import android.content.pm.PackageManager;
++import android.os.UserManager;
++import android.provider.Settings;
++
++import androidx.annotation.NonNull;
++import androidx.appcompat.app.AlertDialog;
++import androidx.preference.PreferenceScreen;
++
++import com.android.internal.content.RecentsApps;
++import com.android.settings.R;
++import com.android.settings.Settings.RecentsAppActivity;
++import com.android.settings.search.BaseSearchIndexProvider;
++import com.android.settingslib.applications.AppUtils;
++import com.android.settingslib.applications.DefaultAppInfo;
++import com.android.settingslib.search.SearchIndexable;
++import com.android.settingslib.widget.CandidateInfo;
++import com.android.settingslib.widget.FooterPreference;
++import com.android.settingslib.widget.SelectorWithWidgetPreference;
++
++import java.text.Collator;
++import java.util.ArrayList;
++import java.util.Comparator;
++import java.util.List;
++
++/** Chooses the launcher which shows the recent apps and handles the gestures. */
++@SearchIndexable
++public class RecentsAppPicker extends DefaultAppPickerFragment {
++
++    /**
++     * PermissionController shows an entry in the list of default apps if this activity exists.
++     * Without another app there is nothing to choose.
++     */
++    public static void updateActivityState(@NonNull Context context) {
++        final PackageManager pm = context.getPackageManager();
++        final ComponentName activity = new ComponentName(context, RecentsAppActivity.class);
++        final int state = hasOtherApps(context)
++                ? PackageManager.COMPONENT_ENABLED_STATE_ENABLED
++                : PackageManager.COMPONENT_ENABLED_STATE_DEFAULT;
++        if (pm.getComponentEnabledSetting(activity) != state) {
++            pm.setComponentEnabledSetting(activity, state, PackageManager.DONT_KILL_APP);
++        }
++    }
++
++    @Override
++    protected int getPreferenceScreenResId() {
++        return R.xml.foxirom_recents_app_settings;
++    }
++
++    @Override
++    public int getMetricsCategory() {
++        return SettingsEnums.PAGE_UNKNOWN;
++    }
++
++    @Override
++    protected List<? extends CandidateInfo> getCandidates() {
++        final Context context = getContext();
++        final List<String> packageNames = RecentsApps.getInstalledPackages(mPm);
++        packageNames.add(getSystemDefaultKey());
++        // It is the same app for all users
++        final boolean enabled = context.getSystemService(UserManager.class).isAdminUser();
++        final List<DefaultAppInfo> candidates = new ArrayList<>();
++        for (String packageName : packageNames) {
++            try {
++                candidates.add(new DefaultAppInfo(context, mPm, mUserId,
++                        mPm.getApplicationInfoAsUser(packageName, 0 /* flags */, mUserId),
++                        getFallbackSummary(packageName), enabled));
++            } catch (PackageManager.NameNotFoundException e) {
++                // Not installed for this user
++            }
++        }
++        candidates.sort(Comparator.comparing(app -> app.loadLabel().toString(),
++                Collator.getInstance()));
++        return candidates;
++    }
++
++    // Like the page of the home app in PermissionController: only names, and a description below
++    @Override
++    public void bindPreferenceExtra(SelectorWithWidgetPreference pref, String key,
++            CandidateInfo info, String defaultKey, String systemDefaultKey) {
++        pref.setSummary(((DefaultAppInfo) info).summary);
++    }
++
++    @Override
++    protected void addStaticPreferences(PreferenceScreen screen) {
++        screen.addPreference(new FooterPreference.Builder(screen.getContext())
++                .setTitle(R.string.foxirom_recents_app_description)
++                .build());
++    }
++
++    @Override
++    protected String getDefaultKey() {
++        final String selected = RecentsApps.getSelectedPackage();
++        return RecentsApps.getInstalledPackages(mPm).contains(selected)
++                ? selected : getSystemDefaultKey();
++    }
++
++    @Override
++    protected String getSystemDefaultKey() {
++        return ComponentName.unflattenFromString(getContext().getString(
++                com.android.internal.R.string.config_recentsComponentName)).getPackageName();
++    }
++
++    @Override
++    protected boolean setDefaultKey(String key) {
++        RecentsApps.setSelectedPackage(key.equals(getSystemDefaultKey()) ? null : key);
++        startActivity(new Intent(Intent.ACTION_REBOOT));
++        // The choice only counts after the restart
++        return false;
++    }
++
++    @Override
++    public void onRadioButtonClicked(SelectorWithWidgetPreference selected) {
++        final String packageName = selected.getKey();
++        if (packageName.equals(getDefaultKey())) {
++            return;
++        }
++        final CharSequence label = getLabel(packageName);
++        final String defaultPackage = getSystemDefaultKey();
++        new AlertDialog.Builder(requireContext())
++                .setTitle(getString(R.string.foxirom_recents_app_confirm_title, label))
++                .setMessage(packageName.equals(defaultPackage)
++                        ? getString(R.string.foxirom_recents_app_confirm_default)
++                        : getString(R.string.foxirom_recents_app_confirm_message, label,
++                                getLabel(defaultPackage)))
++                .setPositiveButton(R.string.foxirom_recents_app_restart,
++                        (dialog, which) -> onRadioButtonConfirmed(packageName))
++                .setNegativeButton(R.string.cancel, null)
++                .show();
++    }
++
++    /** Explains why the selected app isn't used if it failed too often. */
++    private String getFallbackSummary(String packageName) {
++        final String defaultPackage = getSystemDefaultKey();
++        final String active = Settings.Global.getString(getContext().getContentResolver(),
++                RecentsApps.ACTIVE_SETTING);
++        if (packageName.equals(defaultPackage) || !packageName.equals(getDefaultKey())
++                || !defaultPackage.equals(active)) {
++            return null;
++        }
++        return getString(R.string.foxirom_recents_app_fallback, getLabel(packageName),
++                getLabel(defaultPackage));
++    }
++
++    private CharSequence getLabel(String packageName) {
++        final CharSequence label = AppUtils.getApplicationLabel(mPm, packageName);
++        return label != null ? label : packageName;
++    }
++
++    private static boolean hasOtherApps(Context context) {
++        return !RecentsApps.getInstalledPackages(context.getPackageManager()).isEmpty();
++    }
++
++    public static final BaseSearchIndexProvider SEARCH_INDEX_DATA_PROVIDER =
++            new BaseSearchIndexProvider(R.xml.foxirom_recents_app_settings) {
++                @Override
++                protected boolean isPageSearchEnabled(Context context) {
++                    return hasOtherApps(context);
++                }
++            };
++}
+diff --git a/src/com/android/settings/core/gateway/SettingsGateway.java b/src/com/android/settings/core/gateway/SettingsGateway.java
+index 2a05a30..1b0a5d1 100644
+--- a/src/com/android/settings/core/gateway/SettingsGateway.java
++++ b/src/com/android/settings/core/gateway/SettingsGateway.java
+@@ -63,6 +63,7 @@ import com.android.settings.applications.appinfo.WriteSettingsDetails;
+ import com.android.settings.applications.appops.BackgroundCheckSummary;
+ import com.android.settings.applications.assist.ManageAssist;
+ import com.android.settings.applications.contacts.ContactsStorageSettings;
++import com.android.settings.applications.defaultapps.RecentsAppPicker;
+ import com.android.settings.applications.manageapplications.ManageApplications;
+ import com.android.settings.applications.managedomainurls.ManageDomainUrls;
+ import com.android.settings.applications.specialaccess.deviceadmin.DeviceAdminSettings;
+@@ -333,6 +334,7 @@ public class SettingsGateway {
+             AppNotificationSettings.class.getName(),
+             PoliteNotificationsPreferenceFragment.class.getName(),
+             NotificationAssistantPicker.class.getName(),
++            RecentsAppPicker.class.getName(),
+             ChannelNotificationSettings.class.getName(),
+             SatelliteSetting.class.getName(),
+             ApnSettings.class.getName(),

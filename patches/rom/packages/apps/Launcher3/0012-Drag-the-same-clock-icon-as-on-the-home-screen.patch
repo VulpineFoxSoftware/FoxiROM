@@ -1,0 +1,53 @@
+Subject: [PATCH] Drag the same clock icon as on the home screen
+
+Google's clock had its thick outline again while the user dragged it, and while the app opened.
+Belongs to the patch 0005 of frameworks/libs/systemui.
+---
+diff --git a/src/com/android/launcher3/graphics/IconLoader.kt b/src/com/android/launcher3/graphics/IconLoader.kt
+index ef95505..1e3a123 100644
+--- a/src/com/android/launcher3/graphics/IconLoader.kt
++++ b/src/com/android/launcher3/graphics/IconLoader.kt
+@@ -32,9 +32,11 @@ import com.android.launcher3.Utilities
+ import com.android.launcher3.dragndrop.FolderAdaptiveIcon
+ import com.android.launcher3.icons.BitmapInfo
+ import com.android.launcher3.icons.CacheableShortcutInfo.Companion.getIcon
++import com.android.launcher3.icons.ClockDrawableWrapper
+ import com.android.launcher3.icons.IconCache
+ import com.android.launcher3.icons.LauncherIconProvider
+ import com.android.launcher3.icons.LauncherIcons
++import com.android.launcher3.icons.ShapeRenderer.CircleRenderer
+ import com.android.launcher3.icons.UnshapedIcon
+ import com.android.launcher3.icons.cache.CacheLookupFlag
+ import com.android.launcher3.icons.cache.CachedObjectCachingLogic.loadFullResIcon
+@@ -135,16 +137,21 @@ constructor(
+             }
+ 
+         // Inject theme icon drawable
+-        if (Utilities.ATLEAST_T && useTheme) {
+-            val themeController = themeManager.themeController
+-            if (themeController != null) {
+-                result =
+-                    themeController.createThemedAdaptiveIcon(
+-                        context,
+-                        result,
+-                        if (info is ItemInfoWithIcon) info.bitmap else null,
+-                    ) ?: return null
+-            }
++        val themeController =
++            if (Utilities.ATLEAST_T && useTheme) themeManager.themeController else null
++        if (themeController != null) {
++            result =
++                themeController.createThemedAdaptiveIcon(
++                    context,
++                    result,
++                    if (info is ItemInfoWithIcon) info.bitmap else null,
++                ) ?: return null
++        } else if (
++            result is ClockDrawableWrapper &&
++                themeManager.iconShapeData.value.shapeRenderer is CircleRenderer
++        ) {
++            // Looks like the normal icon then
++            result = result.getRoundIcon() ?: result
+         }
+ 
+         if (badge == null) {

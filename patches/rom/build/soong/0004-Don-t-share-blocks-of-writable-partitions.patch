@@ -1,0 +1,20 @@
+Subject: [PATCH] Don't share blocks of writable partitions
+
+BOARD_EXT4_SHARE_DUP_BLOCKS also applied to userdata and cache images made by Soong. Those couldn't be mounted
+writable then. Make's image rules already leave them out.
+---
+diff --git a/fsgen/filesystem_creator.go b/fsgen/filesystem_creator.go
+index 01d2c3f..6c5a5ec 100644
+--- a/fsgen/filesystem_creator.go
++++ b/fsgen/filesystem_creator.go
+@@ -1670,7 +1670,9 @@ func generateFsProps(ctx android.EarlyModuleContext, partitions allGeneratedPart
+ 			fsProps.Erofs.Enable_dedupe = proptools.BoolPtr(s)
+ 		}
+ 	case "ext4":
+-		if s, err := strconv.ParseBool(partitionVars.BoardExt4ShareDupBlocks); err == nil {
++		// Shared blocks make a partition read-only
++		writable := partitionType == "userdata" || partitionType == "cache"
++		if s, err := strconv.ParseBool(partitionVars.BoardExt4ShareDupBlocks); err == nil && !writable {
+ 			fsProps.Share_dup_blocks = proptools.BoolPtr(s)
+ 		}
+ 	}

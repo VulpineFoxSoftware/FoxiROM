@@ -1,0 +1,21 @@
+//
+// SPDX-License-Identifier: Apache-2.0
+//
+
+package {
+    default_applicable_licenses: ["foxirom_search_license"],
+}
+
+license {
+    name: "foxirom_search_license",
+    license_kinds: ["SPDX-license-identifier-Apache-2.0"],
+}
+
+// Search results for launchers. The key of the ROM is for ACCESS_SHORTCUTS.
+android_app {
+    name: "FoxiSearch",
+    srcs: ["src/**/*.java"],
+    sdk_version: "system_current",
+    certificate: "platform",
+    product_specific: true,
+}

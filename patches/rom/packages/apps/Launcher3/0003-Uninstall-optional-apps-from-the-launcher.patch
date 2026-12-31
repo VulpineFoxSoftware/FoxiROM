@@ -1,0 +1,50 @@
+Subject: [PATCH] Uninstall optional apps from the launcher
+
+Needs the patch 0019 of frameworks/base.
+---
+diff --git a/src/com/android/launcher3/SecondaryDropTarget.java b/src/com/android/launcher3/SecondaryDropTarget.java
+index cd20acb..1f061bc 100644
+--- a/src/com/android/launcher3/SecondaryDropTarget.java
++++ b/src/com/android/launcher3/SecondaryDropTarget.java
+@@ -34,6 +34,7 @@ import android.widget.Toast;
+ 
+ import androidx.annotation.Nullable;
+ 
++import com.android.internal.content.OptionalApps;
+ import com.android.launcher3.dragndrop.DragOptions;
+ import com.android.launcher3.logging.FileLog;
+ import com.android.launcher3.logging.InstanceId;
+@@ -207,7 +208,8 @@ public class SecondaryDropTarget extends ButtonDropTarget implements OnAlarmList
+             LauncherActivityInfo info = context.getSystemService(LauncherApps.class)
+                     .resolveActivity(intent, user);
+             if (info != null
+-                    && (info.getApplicationInfo().flags & ApplicationInfo.FLAG_SYSTEM) == 0) {
++                    && ((info.getApplicationInfo().flags & ApplicationInfo.FLAG_SYSTEM) == 0
++                            || OptionalApps.contains(info.getComponentName().getPackageName()))) {
+                 return info.getComponentName();
+             }
+         }
+diff --git a/src/com/android/launcher3/model/data/AppInfo.java b/src/com/android/launcher3/model/data/AppInfo.java
+index f98491a..2ac029b 100644
+--- a/src/com/android/launcher3/model/data/AppInfo.java
++++ b/src/com/android/launcher3/model/data/AppInfo.java
+@@ -29,6 +29,7 @@ import androidx.annotation.NonNull;
+ import androidx.annotation.Nullable;
+ import androidx.annotation.VisibleForTesting;
+ 
++import com.android.internal.content.OptionalApps;
+ import com.android.launcher3.Flags;
+ import com.android.launcher3.LauncherSettings;
+ import com.android.launcher3.Utilities;
+@@ -204,7 +205,10 @@ public class AppInfo extends ItemInfoWithIcon implements WorkspaceItemFactory {
+             }
+         }
+ 
+-        info.runtimeStatusFlags |= appInfo.isSystem() ? FLAG_SYSTEM_YES : FLAG_SYSTEM_NO;
++        // The user can uninstall optional apps of the ROM like normal ones
++        info.runtimeStatusFlags |= appInfo.isSystem()
++                && !OptionalApps.contains(lai.getComponentName().getPackageName())
++                        ? FLAG_SYSTEM_YES : FLAG_SYSTEM_NO;
+ 
+         if (userIconInfo.isPrivate()) {
+             info.runtimeStatusFlags |= FLAG_NOT_PINNABLE;

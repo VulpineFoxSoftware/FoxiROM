@@ -1,0 +1,132 @@
+Subject: [PATCH] Support Play services installed by the user
+
+Play services, Play Store and Google Services Framework work as normal apps in /data, if they are signed by microG or
+Google. They get the privileged permissions in /product/etc/permissions/play-services.xml, may use hidden APIs, are
+visible to all apps, and can provide passkeys and the network location. LineageOS only supports microG on debuggable
+builds, now it works on user builds too.
+---
+diff --git a/core/java/com/android/internal/content/MicrogUtils.java b/core/java/com/android/internal/content/MicrogUtils.java
+index 71b32ff6b..eb829c752 100644
+--- a/core/java/com/android/internal/content/MicrogUtils.java
++++ b/core/java/com/android/internal/content/MicrogUtils.java
+@@ -42,16 +42,29 @@ public final class MicrogUtils {
+     }
+ 
+     /**
+-     * Whether the package is a microG package signed with the real microG key. Always false on
+-     * non-debuggable builds.
++     * Whether the package is a microG package signed with the real microG key.
+      */
+     public static boolean isMicrogSigned(@NonNull AndroidPackage pkg) {
+         SigningDetails signingDetails = pkg.getSigningDetails();
+-        return isDebuggable() && isMicrogPackageName(pkg.getPackageName())
++        return isMicrogPackageName(pkg.getPackageName())
+                 && signingDetails != null
+                 && Signature.areExactMatch(signingDetails, new Signature[]{REAL_SIGNATURE});
+     }
+ 
++    /**
++     * Whether the package belongs to Play services, made by microG or Google. The certificate in
++     * {@link #FAKE_SIGNATURE} is Google's first one, their newer ones are signed by it.
++     */
++    public static boolean isPlayServices(@NonNull AndroidPackage pkg) {
++        if (isMicrogSigned(pkg)) {
++            return true;
++        }
++        String packageName = pkg.getPackageName();
++        SigningDetails signingDetails = pkg.getSigningDetails();
++        return (isMicrogPackageName(packageName) || "com.google.android.gsf".equals(packageName))
++                && signingDetails != null && signingDetails.hasCertificate(FAKE_SIGNATURE);
++    }
++
+     /**
+      * Returns the signature requested via the package's fake-signature metadata, or null if the
+      * package isn't microG signed or the requested signature isn't {@link #FAKE_SIGNATURE}.
+@@ -88,8 +101,7 @@ public final class MicrogUtils {
+                     PackageManager.GET_META_DATA | PackageManager.GET_SIGNING_CERTIFICATES,
+                     userId);
+             return packageInfo != null && packageInfo.signingInfo != null
+-                    && Signature.areExactMatch(packageInfo.signingInfo.getSigningDetails(),
+-                            new Signature[]{FAKE_SIGNATURE});
++                    && packageInfo.signingInfo.getSigningDetails().hasCertificate(FAKE_SIGNATURE);
+         } catch (PackageManager.NameNotFoundException e) {
+             return false;
+         }
+diff --git a/services/core/java/com/android/server/pm/AppsFilterImpl.java b/services/core/java/com/android/server/pm/AppsFilterImpl.java
+index dfa1e620a..40a678353 100644
+--- a/services/core/java/com/android/server/pm/AppsFilterImpl.java
++++ b/services/core/java/com/android/server/pm/AppsFilterImpl.java
+@@ -22,7 +22,7 @@ import static android.os.UserHandle.USER_NULL;
+ import static android.provider.DeviceConfig.NAMESPACE_PACKAGE_MANAGER_SERVICE;
+ 
+ import static com.android.internal.annotations.VisibleForTesting.Visibility.PRIVATE;
+-import static com.android.internal.content.MicrogUtils.isMicrogSigned;
++import static com.android.internal.content.MicrogUtils.isPlayServices;
+ import static com.android.internal.util.FrameworkStatsLog.PACKAGE_MANAGER_APPS_FILTER_CACHE_BUILD_REPORTED;
+ import static com.android.internal.util.FrameworkStatsLog.PACKAGE_MANAGER_APPS_FILTER_CACHE_BUILD_REPORTED__EVENT_TYPE__BOOT;
+ import static com.android.internal.util.FrameworkStatsLog.PACKAGE_MANAGER_APPS_FILTER_CACHE_BUILD_REPORTED__EVENT_TYPE__USER_CREATED;
+@@ -609,7 +609,7 @@ public final class AppsFilterImpl extends AppsFilterLocked implements Watchable,
+             newIsForceQueryable = mForceQueryable.contains(newPkgSetting.getAppId())
+                             /* shared user that is already force queryable */
+                             || newPkgSetting.isForceQueryableOverride() /* adb override */
+-                            || (newPkg.isForceQueryable() && isMicrogSigned(newPkg))
++                            || isPlayServices(newPkg)
+                             || (newPkgSetting.isSystem() && (mSystemAppsQueryable
+                             || newPkg.isForceQueryable()
+                             || ArrayUtils.contains(mForceQueryableByDevicePackageNames,
+diff --git a/services/core/java/com/android/server/pm/parsing/PackageInfoUtils.java b/services/core/java/com/android/server/pm/parsing/PackageInfoUtils.java
+index 5229ae998..0226064a0 100644
+--- a/services/core/java/com/android/server/pm/parsing/PackageInfoUtils.java
++++ b/services/core/java/com/android/server/pm/parsing/PackageInfoUtils.java
+@@ -59,6 +59,7 @@ import android.util.Pair;
+ import android.util.Slog;
+ 
+ import com.android.internal.annotations.VisibleForTesting;
++import com.android.internal.content.MicrogUtils;
+ import com.android.internal.pm.parsing.pkg.AndroidPackageLegacyUtils;
+ import com.android.internal.pm.parsing.pkg.PackageImpl;
+ import com.android.internal.pm.pkg.component.ComponentParseUtils;
+@@ -571,6 +572,12 @@ public class PackageInfoUtils {
+         info.flags |= appInfoFlags(info.flags, pkgSetting);
+         info.privateFlags |= appInfoPrivateFlags(info.privateFlags, pkgSetting);
+         info.privateFlagsExt |= appInfoPrivateFlagsExt(info.privateFlagsExt, pkgSetting);
++        if (MicrogUtils.isPlayServices(pkg)) {
++            // The flag alone only works for system apps, and without it the policy is reset when
++            // the app starts
++            info.setHiddenApiEnforcementPolicy(ApplicationInfo.HIDDEN_API_ENFORCEMENT_DISABLED);
++            info.privateFlagsExt |= ApplicationInfo.PRIVATE_FLAG_EXT_ALLOWLISTED_FOR_HIDDEN_APIS;
++        }
+ 
+         return info;
+     }
+diff --git a/services/permission/java/com/android/server/permission/access/permission/AppIdPermissionPolicy.kt b/services/permission/java/com/android/server/permission/access/permission/AppIdPermissionPolicy.kt
+index 8ba08f95f..4abd3d6cc 100644
+--- a/services/permission/java/com/android/server/permission/access/permission/AppIdPermissionPolicy.kt
++++ b/services/permission/java/com/android/server/permission/access/permission/AppIdPermissionPolicy.kt
+@@ -28,6 +28,7 @@ import android.health.connect.HealthPermissions
+ import android.os.Build
+ import android.permission.flags.Flags
+ import android.util.Slog
++import com.android.internal.content.MicrogUtils
+ import com.android.internal.os.RoSystemProperties
+ import com.android.internal.pm.permission.CompatibilityPermissionInfo
+ import com.android.internal.pm.pkg.component.ParsedUsesPermission
+@@ -1785,6 +1786,18 @@ class AppIdPermissionPolicy : SchemePolicy() {
+                 return true
+             }
+         }
++        if (
++            permission.isPrivileged &&
++                !packageState.isSystem &&
++                MicrogUtils.isPlayServices(androidPackage) &&
++                newState.externalState.permissionAllowlist.getProductPrivilegedAppAllowlistState(
++                    packageName,
++                    permission.name,
++                ) == true
++        ) {
++            // Play services installed by the user only get what play-services.xml allows.
++            return true
++        }
+         if (permission.isPre23 && androidPackage.targetSdkVersion < Build.VERSION_CODES.M) {
+             // If this was a previously normal/dangerous permission that got moved
+             // to a system permission as part of the runtime permission redesign, then

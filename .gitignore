@@ -1,0 +1,57 @@
+# Made by the scripts. Only at the top: patches/rom/build/ has to stay in git.
+/translations/generated
+/lineage/
+/kernels/
+/build/
+/out/
+
+# Private keys. They belong outside of the project (KEYS_DIR), this is only a safety net.
+*.pk8
+*.pem
+*.key
+*.jks
+*.keystore
+*.avbpubkey
+/keys/
+/lineage-priv/
+
+# Downloaded or built files
+*.apk
+*.apk.idsig
+*.apex
+*.capex
+*.img
+*.zip
+*.jar
+*.aar
+*.class
+*.dex
+__pycache__/
+
+# If an app in foxirom/ is opened in Android Studio or IntelliJ IDEA
+/foxirom/**/build/
+/foxirom/**/out/
+# Packages in the source code can have these names
+!/foxirom/**/src/**/build/
+!/foxirom/**/src/**/out/
+.gradle/
+.kotlin/
+.cxx/
+local.properties
+*.iml
+
+# Own settings
+/conf.local.sh
+.env
+
+# Require private helper
+/fixup-patches.sh
+
+# Left over from patch tools and editors
+*.orig
+*.rej
+*~
+*.swp
+.idea/
+.vscode/
+.DS_Store

@@ -1,0 +1,75 @@
+Subject: [PATCH] Use the package names of a Pixel
+
+Some apps look for the names of DocumentsUI, PackageInstaller and StorageManager on a Pixel.
+---
+diff --git a/config/common_mobile.mk b/config/common_mobile.mk
+index ebe36f9..53e8c66 100644
+--- a/config/common_mobile.mk
++++ b/config/common_mobile.mk
+@@ -82,6 +82,16 @@ PRODUCT_ARTIFACT_PATH_REQUIREMENT_ALLOWED_LIST += \
+     system/etc/textclassifier/textclassifier.en.model \
+     system/etc/textclassifier/textclassifier.universal.model
+ 
++# Apps of AOSP with their names on a Pixel
++PRODUCT_PACKAGES += \
++    DocumentsUIGoogle \
++    GooglePackageInstaller \
++    StorageManagerGoogle
++
++PRODUCT_ARTIFACT_PATH_REQUIREMENT_ALLOWED_LIST += \
++    system/priv-app/DocumentsUIGoogle/% \
++    system/priv-app/GooglePackageInstaller/%
++
+ # Themes
+ PRODUCT_PACKAGES += \
+     LineageBlackTheme \
+diff --git a/google-names/Android.bp b/google-names/Android.bp
+new file mode 100644
+index 0000000..8741207
+--- /dev/null
++++ b/google-names/Android.bp
+@@ -0,0 +1,20 @@
++// The apps of AOSP with the names they have on a Pixel, because some apps look for these. Each one
++// replaces the app it is based on.
++
++override_android_app {
++    name: "DocumentsUIGoogle",
++    base: "DocumentsUI",
++    package_name: "com.google.android.documentsui",
++}
++
++override_android_app {
++    name: "GooglePackageInstaller",
++    base: "PackageInstaller",
++    package_name: "com.google.android.packageinstaller",
++}
++
++override_android_app {
++    name: "StorageManagerGoogle",
++    base: "StorageManager",
++    package_name: "com.google.android.storagemanager",
++}
+diff --git a/overlay/common/packages/apps/Settings/res/values/config.xml b/overlay/common/packages/apps/Settings/res/values/config.xml
+index 92a12f2..74def34 100644
+--- a/overlay/common/packages/apps/Settings/res/values/config.xml
++++ b/overlay/common/packages/apps/Settings/res/values/config.xml
+@@ -39,4 +39,7 @@
+ 
+     <!-- Whether to show the "glanceable hub" settings on mobile. -->
+     <bool name="config_show_glanceable_hub_toggle_setting_mobile">true</bool>
++
++    <!-- Package Installer package name -->
++    <string name="config_package_installer_package_name" translatable="false">com.google.android.packageinstaller</string>
+ </resources>
+diff --git a/overlay/rro_packages/DocumentsUIOverlay/AndroidManifest.xml b/overlay/rro_packages/DocumentsUIOverlay/AndroidManifest.xml
+index 496fccc..05c79e9 100644
+--- a/overlay/rro_packages/DocumentsUIOverlay/AndroidManifest.xml
++++ b/overlay/rro_packages/DocumentsUIOverlay/AndroidManifest.xml
+@@ -9,6 +9,6 @@
+     <overlay
+         android:isStatic="true"
+         android:priority="100"
+-        android:targetPackage="com.android.documentsui"
++        android:targetPackage="com.google.android.documentsui"
+         android:targetName="DocumentsUICustomization" />
+ </manifest>

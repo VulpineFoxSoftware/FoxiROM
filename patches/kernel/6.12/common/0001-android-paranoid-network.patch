@@ -1,0 +1,121 @@
+diff --git a/include/linux/foxirom_paranoid_network.h b/include/linux/foxirom_paranoid_network.h
+new file mode 100644
+index 000000000..1a18caf5e
+--- /dev/null
++++ b/include/linux/foxirom_paranoid_network.h
+@@ -0,0 +1,46 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++#ifndef _LINUX_FOXIROM_PARANOID_NETWORK_H
++#define _LINUX_FOXIROM_PARANOID_NETWORK_H
++
++#include <linux/types.h>
++
++#ifdef CONFIG_ANDROID_PARANOID_NETWORK
++#include <linux/capability.h>
++#include <linux/cred.h>
++#include <linux/sched.h>
++#include <linux/uidgid.h>
++
++/* Same values as in Android's android_filesystem_config.h */
++#define AID_SYSTEM	KUIDT_INIT(1000)
++#define AID_RADIO	KUIDT_INIT(1001)
++#define AID_THREAD_NETWORK	KUIDT_INIT(1084)
++#define AID_INET	KGIDT_INIT(3003)
++
++static inline bool current_has_network(void)
++{
++	/*
++	 * Many vendor services run as system or radio, without the inet group.
++	 * init starts them as user 0, so other users (1001000, ...) get no exception.
++	 * Only direct children of init count, but orphans become its children as well.
++	 */
++	kuid_t euid = current_euid();
++	if ((uid_eq(euid, AID_SYSTEM) || uid_eq(euid, AID_RADIO)) && task_ppid_nr(current) == 1)
++		return true;
++
++	/*
++	 * The Thread services have no inet group either. No app runs with their uid, so the
++	 * parent doesn't matter: the simulated radio of the emulator isn't started by init.
++	 */
++	if (uid_eq(euid, AID_THREAD_NETWORK))
++		return true;
++
++	return in_egroup_p(AID_INET) || capable(CAP_NET_RAW);
++}
++#else
++static inline bool current_has_network(void)
++{
++	return true;
++}
++#endif
++
++#endif
+diff --git a/net/Kconfig b/net/Kconfig
+index 48c33c222..f41c6be64 100644
+--- a/net/Kconfig
++++ b/net/Kconfig
+@@ -98,6 +98,16 @@ source "net/mptcp/Kconfig"
+ 
+ endif # if INET
+ 
++config ANDROID_PARANOID_NETWORK
++	bool "Only allow certain groups to create IPv4 and IPv6 sockets"
++	depends on INET && MULTIUSER
++	default y
++	help
++	  Processes need the Android inet group (3003) or CAP_NET_RAW to
++	  create AF_INET and AF_INET6 sockets. Direct children of init with
++	  the system or radio uid of user 0 may too, and everything with
++	  its thread_network uid. Others get EACCES.
++
+ config NETWORK_SECMARK
+ 	bool "Security Marking"
+ 	help
+diff --git a/net/ipv4/af_inet.c b/net/ipv4/af_inet.c
+index 387d16c97..08893614b 100644
+--- a/net/ipv4/af_inet.c
++++ b/net/ipv4/af_inet.c
+@@ -122,6 +122,8 @@
+ #include <trace/events/sock.h>
+ #include <trace/hooks/net.h>
+ 
++#include <linux/foxirom_paranoid_network.h>
++
+ /* The inetsw table contains everything that inet_create needs to
+  * build a new socket.
+  */
+@@ -257,6 +259,10 @@ static int inet_create(struct net *net, struct socket *sock, int protocol,
+ 	if (protocol < 0 || protocol >= IPPROTO_MAX)
+ 		return -EINVAL;
+ 
++	/* Sockets of the kernel itself don't depend on who triggered them */
++	if (!kern && !current_has_network())
++		return -EACCES;
++
+ 	sock->state = SS_UNCONNECTED;
+ 
+ 	/* Look for the requested type/protocol pair. */
+diff --git a/net/ipv6/af_inet6.c b/net/ipv6/af_inet6.c
+index 46cb88909..6d1ad7056 100644
+--- a/net/ipv6/af_inet6.c
++++ b/net/ipv6/af_inet6.c
+@@ -70,6 +70,8 @@
+ 
+ #include <trace/hooks/net.h>
+ 
++#include <linux/foxirom_paranoid_network.h>
++
+ #include "ip6_offload.h"
+ 
+ MODULE_AUTHOR("Cast of dozens");
+@@ -133,6 +135,10 @@ static int inet6_create(struct net *net, struct socket *sock, int protocol,
+ 	if (protocol < 0 || protocol >= IPPROTO_MAX)
+ 		return -EINVAL;
+ 
++	/* Sockets of the kernel itself don't depend on who triggered them */
++	if (!kern && !current_has_network())
++		return -EACCES;
++
+ 	/* Look for the requested type/protocol pair. */
+ lookup_protocol:
+ 	err = -ESOCKTNOSUPPORT;

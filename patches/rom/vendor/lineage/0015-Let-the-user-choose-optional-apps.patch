@@ -1,0 +1,102 @@
+Subject: [PATCH] Let the user choose optional apps
+
+components/foxirom-components.xml is the list. Also bundles microG (microg/ in the project), and the setup wizard has a
+new package name.
+---
+diff --git a/components/Android.bp b/components/Android.bp
+new file mode 100644
+index 0000000..b1417cd
+--- /dev/null
++++ b/components/Android.bp
+@@ -0,0 +1,11 @@
++//
++// SPDX-License-Identifier: Apache-2.0
++//
++
++prebuilt_etc {
++    name: "foxirom-components.xml",
++    src: "foxirom-components.xml",
++    filename_from_src: true,
++    sub_dir: "sysconfig",
++    product_specific: true,
++}
+diff --git a/components/foxirom-components.xml b/components/foxirom-components.xml
+new file mode 100644
+index 0000000..73641d7
+--- /dev/null
++++ b/components/foxirom-components.xml
+@@ -0,0 +1,47 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++     SPDX-License-Identifier: Apache-2.0
++-->
++
++<!-- The system apps which the user can install and uninstall, in the setup wizard and in Settings > Apps.
++     Uninstalled ones stay in the image: they need no other space, and are updated together with the ROM.
++     Android reads this file too: it decides which apps a new user gets. An update of the ROM never uninstalls
++     an app which was already there. -->
++<config>
++    <!-- Not installed by default -->
++    <install-in-user-type package="com.android.calculator2">
++        <do-not-install-in user-type="SYSTEM" />
++        <do-not-install-in user-type="FULL" />
++        <do-not-install-in user-type="PROFILE" />
++    </install-in-user-type>
++    <install-in-user-type package="org.lineageos.camelot">
++        <do-not-install-in user-type="SYSTEM" />
++        <do-not-install-in user-type="FULL" />
++        <do-not-install-in user-type="PROFILE" />
++    </install-in-user-type>
++    <install-in-user-type package="org.lineageos.etar">
++        <do-not-install-in user-type="SYSTEM" />
++        <do-not-install-in user-type="FULL" />
++        <do-not-install-in user-type="PROFILE" />
++    </install-in-user-type>
++    <install-in-user-type package="org.lineageos.glimpse">
++        <do-not-install-in user-type="SYSTEM" />
++        <do-not-install-in user-type="FULL" />
++        <do-not-install-in user-type="PROFILE" />
++    </install-in-user-type>
++    <install-in-user-type package="org.lineageos.jelly">
++        <do-not-install-in user-type="SYSTEM" />
++        <do-not-install-in user-type="FULL" />
++        <do-not-install-in user-type="PROFILE" />
++    </install-in-user-type>
++    <install-in-user-type package="org.lineageos.recorder">
++        <do-not-install-in user-type="SYSTEM" />
++        <do-not-install-in user-type="FULL" />
++        <do-not-install-in user-type="PROFILE" />
++    </install-in-user-type>
++    <install-in-user-type package="org.lineageos.twelve">
++        <do-not-install-in user-type="SYSTEM" />
++        <do-not-install-in user-type="FULL" />
++        <do-not-install-in user-type="PROFILE" />
++    </install-in-user-type>
++</config>
+diff --git a/config/common_mobile.mk b/config/common_mobile.mk
+index 6c8f866..da8a3b3 100644
+--- a/config/common_mobile.mk
++++ b/config/common_mobile.mk
+@@ -121,3 +121,10 @@ PRODUCT_PACKAGES += \
+ 
+ PRODUCT_ARTIFACT_PATH_REQUIREMENT_ALLOWED_LIST += \
+     system/framework/com.google.android.dialer.support.jar
++
++# Apps which the user can install and uninstall
++PRODUCT_PACKAGES += \
++    foxirom-components.xml
++
++# microG, not installed by default. Added by FoxiROM's make-source.sh.
++$(call inherit-product-if-exists, vendor/foxirom/microg/microg.mk)
+diff --git a/overlay/common/frameworks/base/core/res/res/values/vendor_required_apps_managed_device.xml b/overlay/common/frameworks/base/core/res/res/values/vendor_required_apps_managed_device.xml
+index 37c5f13..00c59da 100644
+--- a/overlay/common/frameworks/base/core/res/res/values/vendor_required_apps_managed_device.xml
++++ b/overlay/common/frameworks/base/core/res/res/values/vendor_required_apps_managed_device.xml
+@@ -33,6 +33,6 @@
+         <item>com.google.android.apps.messaging</item> <!-- Google messaging to enable text messaging -->
+         <item>com.android.messaging</item> <!-- AOSP messaging -->
+         <item>com.google.android.setupwizard</item> <!-- Google SetupWizard -->
+-        <item>org.lineageos.setupwizard</item> <!-- LineageOS SetupWizard -->
++        <item>org.foxirom.setupwizard</item> <!-- FoxiROM SetupWizard -->
+     </string-array>
+ </resources>

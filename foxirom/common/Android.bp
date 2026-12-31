@@ -1,0 +1,144 @@
+//
+// SPDX-License-Identifier: Apache-2.0
+//
+
+package {
+    default_applicable_licenses: ["foxirom_common_license"],
+}
+
+license {
+    name: "foxirom_common_license",
+    license_kinds: ["SPDX-license-identifier-Apache-2.0"],
+}
+
+// One copy of the libraries which most apps of the system use, see docs/common-libraries.md.
+// It's not installed like an app, but like a Java library with resources.
+android_app {
+    name: "org.foxirom.common",
+    // On /system, because the apps there must not need anything from another partition
+    installed_as_library: true,
+    // SystemUISharedLib needs it
+    platform_apis: true,
+    certificate: "platform",
+    use_resource_processor: true,
+    resource_dirs: [],
+    // Replaces classes of the libraries
+    srcs: ["src/**/*.java"],
+    // The manifests of the libraries are merged into the apps.
+    dont_merge_manifests: true,
+    aaptflags: [
+        "--package-id",
+        "0x7e",
+        "--allow-reserved-package-id",
+    ],
+    // The build finds out which classes the apps in common.mk use
+    keep_only_used_classes: true,
+    // Stack traces need the mapping file to get their line numbers back, see docs/common-libraries.md.
+    optimize: {
+        optimize: true,
+        shrink: true,
+        shrink_resources: false,
+        protect_api_surface: true,
+        proguard_flags_files: [
+            "r8.flags",
+            ":org.foxirom.common-sdk-flags",
+        ],
+    },
+    lint: {
+        enabled: false,
+    },
+    static_libs: [
+        "androidx-constraintlayout_constraintlayout",
+        "androidx.asynclayoutinflater_asynclayoutinflater",
+        "androidx.cardview_cardview",
+        "androidx.compose.animation_animation-graphics",
+        "androidx.compose.material3_material3",
+        "androidx.compose.material3_material3-window-size-class",
+        "androidx.compose.material_material-icons-core",
+        "androidx.compose.runtime_runtime-livedata",
+        "androidx.compose.runtime_runtime-retain",
+        "androidx.compose.ui_ui-tooling-preview",
+        "androidx.concurrent_concurrent-futures-ktx",
+        "androidx.coordinatorlayout_coordinatorlayout",
+        "androidx.core_core-animation",
+        "androidx.exifinterface_exifinterface",
+        "androidx.fragment_fragment-ktx",
+        "androidx.graphics_graphics-path",
+        "androidx.graphics_graphics-shapes",
+        "androidx.lifecycle_lifecycle-service",
+        "androidx.lifecycle_lifecycle-viewmodel-compose",
+        "androidx.palette_palette",
+        "androidx.room_room-runtime",
+        "androidx.slidingpanelayout_slidingpanelayout",
+        "androidx.swiperefreshlayout_swiperefreshlayout",
+        "androidx.transition_transition-ktx",
+        "androidx.viewpager2_viewpager2",
+        "androidx.window_window-java",
+        "com.google.android.material_material",
+        "guava",
+        "kotlin-stdlib",
+        "kotlinx_coroutines_android",
+        "kotlinx_serialization_core",
+        "libprotobuf-java-lite",
+        "lottie",
+        "setupdesign",
+
+        // SystemUI, the launcher and Settings
+        "SystemUISharedLib",
+        // SystemUISharedLib only has the classes of it, not the resources
+        "PlatformComposeSceneTransitionLayout",
+        // Icons (also for the libraries of Settings), displays and gesture education of Quickstep
+        "//frameworks/libs/systemui:contextualeducationlib",
+        "//frameworks/libs/systemui:displaylib",
+        "//frameworks/libs/systemui:iconloader",
+    ],
+    required: ["org.foxirom.common.xml"],
+}
+
+// The APK is always on the same partitions as Android itself, so R8 can remove all checks of the version.
+// -assumevalues would do that too, but leaves the reads of SDK_INT in the code.
+genrule {
+    name: "org.foxirom.common-sdk-flags",
+    out: ["org.foxirom.common-sdk.flags"],
+    cmd: select(release_flag("RELEASE_PLATFORM_SDK_VERSION"), {
+        any @ version: "echo '-assumenosideeffects class android.os.Build$$VERSION " +
+            "{ public static final int SDK_INT return " + version + "; }' > $(out)",
+    }),
+}
+
+prebuilt_etc {
+    name: "org.foxirom.common.xml",
+    src: "org.foxirom.common.xml",
+    sub_dir: "permissions",
+}
+
+python_binary_host {
+    name: "foxirom_preloaded_classes",
+    main: "preloaded_classes.py",
+    srcs: ["preloaded_classes.py"],
+}
+
+// Marks the classes which can be initialized without running any code. It reads the finished APK, because
+// that can change with every update of a library.
+java_genrule {
+    name: "org.foxirom.common-preloaded-classes-gen",
+    srcs: [
+        ":org.foxirom.common{.apk}",
+        ":framework-preloaded-classes-list",
+        "preloaded-classes",
+        "systemui-initialized-classes",
+    ],
+    tools: ["foxirom_preloaded_classes"],
+    cmd: "$(location foxirom_preloaded_classes) --apk $(location :org.foxirom.common{.apk}) " +
+        "--android $(location :framework-preloaded-classes-list) " +
+        "--classes $(location preloaded-classes) " +
+        "--initialize $(location systemui-initialized-classes) --out $(out)",
+    out: ["org.foxirom.common-preloaded-classes"],
+}
+
+// Classes which the Zygote loads for all apps
+prebuilt_etc {
+    name: "org.foxirom.common-preloaded-classes",
+    src: ":org.foxirom.common-preloaded-classes-gen",
+    filename: "org.foxirom.common-preloaded-classes",
+}

@@ -1,0 +1,162 @@
+Subject: [PATCH] Don't move the page indicator back while pages settle
+
+The dots moved to the new page faster than the page, and then jumped back to follow it. Now they move to the page as
+soon as the user releases the screen, and stay there. Also when it goes back to the same page, or past the edge with
+infinite scrolling.
+---
+diff --git a/src/com/android/launcher3/pageindicators/PageIndicatorDots.java b/src/com/android/launcher3/pageindicators/PageIndicatorDots.java
+index 42438eb..75720c7 100644
+--- a/src/com/android/launcher3/pageindicators/PageIndicatorDots.java
++++ b/src/com/android/launcher3/pageindicators/PageIndicatorDots.java
+@@ -76,6 +76,11 @@ public class PageIndicatorDots extends View implements Insettable, PageIndicator
+     private static final int INVISIBLE_ALPHA = 0;
+     private Paint mPaginationPaint;
+ 
++    // How close the scroll has to be to a page to count as being on it
++    private static final float ON_PAGE_THRESHOLD = 0.01f;
++    // An animation can overshoot by this much, it still belongs to the page then
++    private static final float NEAR_PAGE_THRESHOLD = 0.15f;
++
+     // This value approximately overshoots to 1.5 times the original size.
+     private static final float ENTER_ANIMATION_OVERSHOOT_TENSION = 4.9f;
+ 
+@@ -122,7 +127,9 @@ public class PageIndicatorDots extends View implements Insettable, PageIndicator
+     private int mActivePage;
+     private int mTotalScroll;
+     private boolean mShouldAutoHide;
+-    private boolean mIsMoveAnimationQueued;
++    // The page to land on is known and shown already, but the pages are still moving there
++    private boolean mIsSettling;
++    private float mScrollPosition;
+     private int mToAlpha;
+ 
+     /**
+@@ -172,6 +179,7 @@ public class PageIndicatorDots extends View implements Insettable, PageIndicator
+     @Override
+     public void setScroll(int currentScroll, int totalScroll) {
+         if (currentScroll == 0 && totalScroll == 0) {
++            mIsSettling = false;
+             CURRENT_POSITION.set(this, (float) mActivePage);
+             return;
+         }
+@@ -198,14 +206,16 @@ public class PageIndicatorDots extends View implements Insettable, PageIndicator
+         float scrollPerPage = (float) totalScroll / (mNumPages - 1);
+         float position = currentScroll / scrollPerPage;
+ 
+-        if (mIsMoveAnimationQueued) {
+-            mCurrentPosition = position;
+-            // For jump animations, wait until we have scrolled to within 1 page away from the
+-            // final destination to start the animation. This has the effect of a smooth delay.
+-            if (Math.abs(mActivePage - position) <= 1) {
+-                animateToPosition(mActivePage);
+-            }
+-        } else if (mAnimator == null) {
++        float lastScrollPosition = mScrollPosition;
++        mScrollPosition = position;
++        if (mIsSettling && (isOnPage(position, mActivePage)
++                || (lastScrollPosition < mActivePage) != (position < mActivePage))) {
++            // The pages arrived, or the user already scrolls on
++            mIsSettling = false;
++        }
++
++        // Don't follow the pages while they settle, or the dots would go back after their animation
++        if (!mIsSettling && mAnimator == null) {
+             // mLastPosition is used to determine which dots should be growing / shrinking.
+             // Update it when the scroll moves pages. Fling animations also update mLastPosition
+             if (Math.abs(mLastPosition - position) > 1) {
+@@ -218,7 +228,7 @@ public class PageIndicatorDots extends View implements Insettable, PageIndicator
+         }
+ 
+         float delta = Math.abs((int) position - position);
+-        if (mShouldAutoHide && !mIsMoveAnimationQueued && (delta < 0.1 || delta > 0.9)) {
++        if (mShouldAutoHide && !mIsSettling && (delta < 0.1 || delta > 0.9)) {
+             hideAfterDelay();
+         }
+     }
+@@ -302,7 +312,6 @@ public class PageIndicatorDots extends View implements Insettable, PageIndicator
+             float remainingScroll = Math.min(1, Math.abs(position - mCurrentPosition));
+             mAnimator.setDuration((long) (ANIMATION_DURATION * remainingScroll));
+             mAnimator.setInterpolator(new OvershootInterpolator());
+-            mIsMoveAnimationQueued = false;
+             mAnimator.start();
+         }
+     }
+@@ -312,6 +321,7 @@ public class PageIndicatorDots extends View implements Insettable, PageIndicator
+             mAnimator.cancel();
+             mAnimator = null;
+         }
++        mIsSettling = false;
+         mFinalPosition = mActivePage;
+         CURRENT_POSITION.set(this, mFinalPosition);
+     }
+@@ -363,10 +373,24 @@ public class PageIndicatorDots extends View implements Insettable, PageIndicator
+         animSet.start();
+     }
+ 
++    private static boolean isOnPage(float position, int page) {
++        return Math.abs(position - page) < ON_PAGE_THRESHOLD;
++    }
++
++    /** The page which the dots leave when they move from mCurrentPosition to the target. */
++    private int getPageToLeave(int target) {
++        int nearest = Math.round(mCurrentPosition);
++        if (nearest != target && Math.abs(mCurrentPosition - nearest) < NEAR_PAGE_THRESHOLD) {
++            return nearest;
++        }
++        return (int) (target > mCurrentPosition
++                ? Math.floor(mCurrentPosition) : Math.ceil(mCurrentPosition));
++    }
++
+     /**
+-     * Performs a move-bounce animation upon fling. Flings happen in between 2 positions. Either we
+-     * are coming from the right one, and going to the left, or vice versa. Ex. 3.7 current pos with
+-     * left swipe means last=3, target=4. Slow scroll page-changes also update mLastPosition.
++     * Performs a move-bounce animation to the page as soon as it is known, usually when the user
++     * releases the pages. It can also be the page which the user comes from. The dots stay there
++     * while the pages are still moving.
+      */
+     @Override
+     public void setActiveMarker(int activePage) {
+@@ -376,19 +400,22 @@ public class PageIndicatorDots extends View implements Insettable, PageIndicator
+             activePage = activePage / 2;
+         }
+ 
+-        if (mActivePage != activePage) {
+-            mLastPosition = mActivePage;
+-            mActivePage = activePage;
+-
+-            // If the animation is a local snap, then immediately perform it. Otherwise, delay
+-            // snap animation until current scroll is within 1 page of the target page.
+-            if (Math.abs(mActivePage - mCurrentPosition) <= 1) {
+-                animateToPosition(activePage);
+-            } else {
+-                mFinalPosition = activePage;
+-                mIsMoveAnimationQueued = true;
++        int previousPage = mActivePage;
++        mActivePage = activePage;
++        if (mAnimator != null) {
++            if (mFinalPosition == activePage) {
++                return;
+             }
+-     }
++            mAnimator.cancel();
++            mAnimator = null;
++        } else if (previousPage == activePage && mCurrentPosition == activePage) {
++            return;
++        }
++
++        mIsSettling = !isOnPage(mScrollPosition, activePage);
++        mLastPosition = mCurrentPosition == activePage
++                ? previousPage : getPageToLeave(activePage);
++        animateToPosition(activePage);
+     }
+ 
+     @Override
+@@ -410,6 +437,7 @@ public class PageIndicatorDots extends View implements Insettable, PageIndicator
+ 
+         // Reapply correct current position which was skipped during setScroll.
+         if (mIsScrollPaused && !pause) {
++            mIsSettling = false;
+             CURRENT_POSITION.set(this, (float) mActivePage);
+         }
+ 

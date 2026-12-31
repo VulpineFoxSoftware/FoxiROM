@@ -1,0 +1,236 @@
+Subject: [PATCH] Fade in the navigation bar of the app drawer
+
+Its dark background was a part of the drawer, so it moved and stretched together with it. Now it is a view of its own
+which stays behind the buttons. Other pages can use NavBarScrimView too.
+---
+diff --git a/res/layout/launcher.xml b/res/layout/launcher.xml
+index a3fae7e..cbad6c8 100644
+--- a/res/layout/launcher.xml
++++ b/res/layout/launcher.xml
+@@ -83,6 +83,14 @@
+             android:layout_width="match_parent"
+             android:layout_height="match_parent" />
+ 
++        <!-- Above the app drawer, but not a part of it, so that it doesn't move or stretch -->
++        <com.android.launcher3.views.NavBarScrimView
++            android:id="@+id/foxirom_nav_bar_scrim"
++            android:layout_width="match_parent"
++            android:layout_height="wrap_content"
++            android:layout_gravity="bottom"
++            android:importantForAccessibility="no" />
++
+     </com.android.launcher3.dragndrop.DragLayer>
+ 
+ </com.android.launcher3.LauncherRootView>
+diff --git a/src/com/android/launcher3/allapps/ActivityAllAppsContainerView.java b/src/com/android/launcher3/allapps/ActivityAllAppsContainerView.java
+index b5d4b5d..1d204d9 100644
+--- a/src/com/android/launcher3/allapps/ActivityAllAppsContainerView.java
++++ b/src/com/android/launcher3/allapps/ActivityAllAppsContainerView.java
+@@ -151,7 +151,6 @@ public class ActivityAllAppsContainerView<T extends Context & ActivityContext>
+                     updateHeaderScroll(recyclerView.computeVerticalScrollOffset());
+                 }
+             };
+-    private final Paint mNavBarScrimPaint;
+     private final int mHeaderProtectionColor;
+     private final int mPrivateSpaceBottomExtraSpace;
+     private final Path mTmpPath = new Path();
+@@ -217,8 +216,6 @@ public class ActivityAllAppsContainerView<T extends Context & ActivityContext>
+         mPrivateSpaceBottomExtraSpace = context.getResources().getDimensionPixelSize(
+                 R.dimen.ps_extra_bottom_padding);
+         mAH = Arrays.asList(null, null, null);
+-        mNavBarScrimPaint = new Paint();
+-        mNavBarScrimPaint.setColor(Themes.getNavBarScrimColor(mActivityContext));
+ 
+         AllAppsStore.OnUpdateListener onAppsUpdated = this::onAppsUpdated;
+         mAllAppsStore.addUpdateListener(onAppsUpdated);
+@@ -1034,12 +1031,6 @@ public class ActivityAllAppsContainerView<T extends Context & ActivityContext>
+                 holder.mRecyclerView.getRecycledViewPool().clear();
+             }
+         }
+-
+-        int navBarScrimColor = Themes.getNavBarScrimColor(mActivityContext);
+-        if (mNavBarScrimPaint.getColor() != navBarScrimColor) {
+-            mNavBarScrimPaint.setColor(navBarScrimColor);
+-            invalidate();
+-        }
+     }
+ 
+     @VisibleForTesting
+@@ -1232,18 +1223,6 @@ public class ActivityAllAppsContainerView<T extends Context & ActivityContext>
+         return super.dispatchApplyWindowInsets(insets);
+     }
+ 
+-    @Override
+-    protected void dispatchDraw(Canvas canvas) {
+-        super.dispatchDraw(canvas);
+-
+-        if (mNavBarScrimHeight > 0) {
+-            float left = (getWidth() - getWidth() / getScaleX()) / 2;
+-            float top = getHeight() / 2f + (getHeight() / 2f - mNavBarScrimHeight) / getScaleY();
+-            canvas.drawRect(left, top, getWidth() / getScaleX(),
+-                    top + mNavBarScrimHeight / getScaleY(), mNavBarScrimPaint);
+-        }
+-    }
+-
+     protected void setScrollbarVisibility(boolean visible) {
+         AllAppsRecyclerView rv = getActiveRecyclerView();
+         if (rv != null && rv.getScrollbar() != null) {
+@@ -1415,17 +1394,6 @@ public class ActivityAllAppsContainerView<T extends Context & ActivityContext>
+         invalidateHeader();
+     }
+ 
+-    @Override
+-    public void setScaleY(float scaleY) {
+-        super.setScaleY(scaleY);
+-        if (mNavBarScrimHeight > 0) {
+-            // Call invalidate to prevent navbar scrim from scaling. The navbar scrim is drawn
+-            // directly onto the canvas. To prevent it from being scaled with the canvas, there's a
+-            // counter scale applied in dispatchDraw.
+-            invalidate(20, getHeight() - mNavBarScrimHeight, getWidth(), getHeight());
+-        }
+-    }
+-
+     /**
+      * Set {@link Animator.AnimatorListener} on {@link #mAllAppsTransitionController} to observe
+      * animation of backing out of all apps search view to all apps view.
+diff --git a/src/com/android/launcher3/allapps/LauncherAllAppsContainerView.java b/src/com/android/launcher3/allapps/LauncherAllAppsContainerView.java
+index 6daba68..87a4142 100644
+--- a/src/com/android/launcher3/allapps/LauncherAllAppsContainerView.java
++++ b/src/com/android/launcher3/allapps/LauncherAllAppsContainerView.java
+@@ -19,15 +19,22 @@ import android.content.Context;
+ import android.util.AttributeSet;
+ import android.view.WindowInsets;
+ 
++import androidx.annotation.Nullable;
++
+ import com.android.launcher3.Launcher;
+ import com.android.launcher3.LauncherState;
++import com.android.launcher3.R;
++import com.android.launcher3.Utilities;
+ import com.android.launcher3.statemanager.StateManager;
++import com.android.launcher3.views.NavBarScrimView;
+ 
+ /**
+  * AllAppsContainerView with launcher specific callbacks
+  */
+ public class LauncherAllAppsContainerView extends ActivityAllAppsContainerView<Launcher> {
+ 
++    @Nullable private NavBarScrimView mNavBarScrim;
++
+     public LauncherAllAppsContainerView(Context context) {
+         this(context, null);
+     }
+@@ -40,6 +47,42 @@ public class LauncherAllAppsContainerView extends ActivityAllAppsContainerView<L
+         super(context, attrs, defStyleAttr);
+     }
+ 
++    @Override
++    protected void onAttachedToWindow() {
++        super.onAttachedToWindow();
++        mNavBarScrim = mActivityContext.findViewById(R.id.foxirom_nav_bar_scrim);
++        updateNavBarScrim();
++    }
++
++    @Override
++    public void setTranslationY(float translationY) {
++        super.setTranslationY(translationY);
++        updateNavBarScrim();
++    }
++
++    @Override
++    public void setAlpha(float alpha) {
++        super.setAlpha(alpha);
++        updateNavBarScrim();
++    }
++
++    @Override
++    public void setVisibility(int visibility) {
++        super.setVisibility(visibility);
++        updateNavBarScrim();
++    }
++
++    /** It stays behind the navigation buttons, and fades in while this view moves up. */
++    private void updateNavBarScrim() {
++        if (mNavBarScrim == null) {
++            return;
++        }
++        float shiftRange = mActivityContext.getDeviceProfile().getAllAppsProfile().getShiftRange();
++        float progress = shiftRange > 0
++                ? Utilities.boundToRange(1 - getTranslationY() / shiftRange, 0f, 1f) : 1f;
++        mNavBarScrim.setProgress(getVisibility() == VISIBLE ? progress * getAlpha() : 0);
++    }
++
+     @Override
+     protected int computeNavBarScrimHeight(WindowInsets insets) {
+         return insets.getTappableElementInsets().bottom;
+diff --git a/src/com/android/launcher3/views/NavBarScrimView.java b/src/com/android/launcher3/views/NavBarScrimView.java
+new file mode 100644
+index 0000000..fbf893e
+--- /dev/null
++++ b/src/com/android/launcher3/views/NavBarScrimView.java
+@@ -0,0 +1,65 @@
++/*
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++package com.android.launcher3.views;
++
++import android.content.Context;
++import android.graphics.Rect;
++import android.util.AttributeSet;
++import android.view.View;
++import android.view.WindowInsets;
++
++import androidx.annotation.FloatRange;
++
++import com.android.launcher3.Insettable;
++import com.android.launcher3.util.Themes;
++
++/**
++ * The semi-transparent background behind the navigation buttons. It doesn't move, and the content
++ * scrolls behind it, so it has to be above the content in the layout, with the gravity "bottom".
++ * It has no height with gesture navigation, or if the buttons are at the side.
++ */
++public class NavBarScrimView extends View implements Insettable {
++
++    private int mNavBarHeight;
++
++    public NavBarScrimView(Context context, AttributeSet attrs) {
++        super(context, attrs);
++        setProgress(0);
++    }
++
++    /** How visible it is, for example how far the content below it is open. */
++    public void setProgress(@FloatRange(from = 0, to = 1) float progress) {
++        setAlpha(progress);
++        setVisibility(progress > 0 ? VISIBLE : INVISIBLE);
++    }
++
++    @Override
++    public WindowInsets onApplyWindowInsets(WindowInsets insets) {
++        final int height = insets.getTappableElementInsets().bottom;
++        if (mNavBarHeight != height) {
++            mNavBarHeight = height;
++            requestLayout();
++        }
++        return insets;
++    }
++
++    @Override
++    public void setInsets(Rect insets) {
++        // No margins, because it is behind the navigation bar. This is also called when the device
++        // profile changes, and the color depends on it.
++        setBackgroundColor(
++                Themes.getNavBarScrimColor(ActivityContext.lookupContext(getContext())));
++    }
++
++    @Override
++    protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
++        setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), mNavBarHeight);
++    }
++
++    @Override
++    public boolean hasOverlappingRendering() {
++        return false;
++    }
++}

@@ -1,0 +1,354 @@
+Subject: [PATCH] Let the Pixel Launcher run without being the recents app
+
+It crashed because it had none of the recents permissions. Now it always gets the three which a normal launcher
+needs. For others which it can do without, the calls do nothing instead: accessibility actions, apps from other
+devices, pictures of apps, automated apps and changes of secure settings. It can read hidden settings like a system app.
+Needs 0030.
+---
+diff --git a/core/java/android/app/SystemServiceRegistry.java b/core/java/android/app/SystemServiceRegistry.java
+index cc0e7b5cb..51a3b075d 100644
+--- a/core/java/android/app/SystemServiceRegistry.java
++++ b/core/java/android/app/SystemServiceRegistry.java
+@@ -327,6 +327,7 @@ import com.android.internal.app.IBatteryStats;
+ import com.android.internal.app.ISoundTriggerService;
+ import com.android.internal.app.IVoiceInteractionManagerService;
+ import com.android.internal.appwidget.IAppWidgetService;
++import com.android.internal.content.RecentsApps;
+ import com.android.internal.graphics.fonts.IFontManager;
+ import com.android.internal.net.INetworkWatchlistManager;
+ import com.android.internal.os.IBinaryTransparencyService;
+@@ -1532,7 +1533,9 @@ public final class SystemServiceRegistry {
+                 public SearchUiManager createService(ContextImpl ctx)
+                     throws ServiceNotFoundException {
+                     IBinder b = ServiceManager.getService(Context.SEARCH_UI_SERVICE);
+-                    return b == null ? null : new SearchUiManager(ctx);
++                    // The Pixel Launcher crashes without it, see SearchSession
++                    return b == null && !RecentsApps.isCurrentApp()
++                            ? null : new SearchUiManager(ctx);
+                 }
+             });
+ 
+diff --git a/core/java/android/app/search/SearchSession.java b/core/java/android/app/search/SearchSession.java
+index f0c532e96..f31c87836 100644
+--- a/core/java/android/app/search/SearchSession.java
++++ b/core/java/android/app/search/SearchSession.java
+@@ -101,7 +101,9 @@ public final class SearchSession implements AutoCloseable {
+     // b/175668315 Create weak reference child objects to not leak context.
+     SearchSession(@NonNull Context context, @NonNull SearchContext searchContext) {
+         IBinder b = ServiceManager.getService(Context.SEARCH_UI_SERVICE);
+-        mInterface = android.app.search.ISearchUiManager.Stub.asInterface(b);
++        // Without the service nothing answers. The Pixel Launcher searches on its own then.
++        mInterface = b != null ? android.app.search.ISearchUiManager.Stub.asInterface(b)
++                : new android.app.search.ISearchUiManager.Default();
+         mSessionId = new SearchSessionId(
+                 context.getPackageName() + ":" + UUID.randomUUID().toString(), context.getUserId());
+         // b/175527717 allowlist possible clients of this API
+diff --git a/core/java/android/companion/datatransfer/continuity/TaskContinuityManager.java b/core/java/android/companion/datatransfer/continuity/TaskContinuityManager.java
+index caa138eda..c8ec261bd 100644
+--- a/core/java/android/companion/datatransfer/continuity/TaskContinuityManager.java
++++ b/core/java/android/companion/datatransfer/continuity/TaskContinuityManager.java
+@@ -28,6 +28,7 @@ import android.os.RemoteException;
+ import android.os.Trace;
+ import android.util.ArrayMap;
+ import com.android.internal.annotations.GuardedBy;
++import com.android.internal.content.RecentsApps;
+ import java.lang.annotation.Retention;
+ import java.lang.annotation.RetentionPolicy;
+ import java.util.List;
+@@ -215,6 +216,8 @@ public class TaskContinuityManager {
+             }
+         } catch (RemoteException e) {
+             throw e.rethrowFromSystemServer();
++        } catch (SecurityException e) {
++            RecentsApps.ignoreInRecentsApps(e);
+         }
+     }
+ 
+diff --git a/core/java/android/companion/virtual/VirtualDeviceManager.java b/core/java/android/companion/virtual/VirtualDeviceManager.java
+index 5a035b2ae..237bb35cf 100644
+--- a/core/java/android/companion/virtual/VirtualDeviceManager.java
++++ b/core/java/android/companion/virtual/VirtualDeviceManager.java
+@@ -92,6 +92,7 @@ import android.view.Surface;
+ import android.view.WindowManager;
+ 
+ import com.android.internal.annotations.GuardedBy;
++import com.android.internal.content.RecentsApps;
+ 
+ import java.lang.annotation.ElementType;
+ import java.lang.annotation.Retention;
+@@ -442,6 +443,9 @@ public final class VirtualDeviceManager {
+                 mService.registerAutomatedPackageListener(delegate);
+             } catch (RemoteException e) {
+                 throw e.rethrowFromSystemServer();
++            } catch (SecurityException e) {
++                RecentsApps.ignoreInRecentsApps(e);
++                return;
+             }
+             mAutomatedPackageListeners.add(delegate);
+         }
+@@ -471,6 +475,8 @@ public final class VirtualDeviceManager {
+                         mService.unregisterAutomatedPackageListener(delegate);
+                     } catch (RemoteException e) {
+                         throw e.rethrowFromSystemServer();
++                    } catch (SecurityException e) {
++                        RecentsApps.ignoreInRecentsApps(e);
+                     }
+                     it.remove();
+                 }
+diff --git a/core/java/android/provider/Settings.java b/core/java/android/provider/Settings.java
+index 090c41d92..ad6fdb92f 100644
+--- a/core/java/android/provider/Settings.java
++++ b/core/java/android/provider/Settings.java
+@@ -109,6 +109,7 @@ import android.view.WindowManager.LayoutParams;
+ import android.widget.Editor;
+ 
+ import com.android.internal.annotations.GuardedBy;
++import com.android.internal.content.RecentsApps;
+ import com.android.internal.util.Preconditions;
+ 
+ import java.io.IOException;
+@@ -3784,6 +3785,9 @@ public final class Settings {
+             } catch (RemoteException e) {
+                 Log.w(TAG, "Can't set key " + name + " in " + mUri, e);
+                 return false;
++            } catch (SecurityException e) {
++                RecentsApps.ignoreInRecentsApps(e);
++                return false;
+             }
+             return true;
+         }
+@@ -4088,7 +4092,9 @@ public final class Settings {
+             final boolean isTestOnly =
+                     (applicationInfo.flags & ApplicationInfo.FLAG_TEST_ONLY) != 0;
+             return isTestOnly || applicationInfo.isSystemApp() || applicationInfo.isPrivilegedApp()
+-                    || applicationInfo.isSignedWithPlatformKey();
++                    || applicationInfo.isSignedWithPlatformKey()
++                    // SettingsProvider checks the key of the app
++                    || RecentsApps.isCurrentApp();
+         }
+ 
+         private Map<String, String> getStringsForPrefixStripPrefix(
+diff --git a/core/java/android/view/accessibility/AccessibilityManager.java b/core/java/android/view/accessibility/AccessibilityManager.java
+index 38f0b1b46..22cb14f50 100644
+--- a/core/java/android/view/accessibility/AccessibilityManager.java
++++ b/core/java/android/view/accessibility/AccessibilityManager.java
+@@ -74,6 +74,7 @@ import com.android.internal.R;
+ import com.android.internal.accessibility.common.ShortcutConstants;
+ import com.android.internal.accessibility.common.ShortcutConstants.UserShortcutType;
+ import com.android.internal.annotations.VisibleForTesting;
++import com.android.internal.content.RecentsApps;
+ import com.android.internal.util.IntPair;
+ 
+ import org.xmlpull.v1.XmlPullParserException;
+@@ -1832,6 +1833,8 @@ public final class AccessibilityManager {
+             }
+         } catch (RemoteException re) {
+             Log.e(LOG_TAG, "Error registering system action " + action.getTitle() + " ", re);
++        } catch (SecurityException e) {
++            RecentsApps.ignoreInRecentsApps(e);
+         }
+     }
+ 
+@@ -1859,6 +1862,8 @@ public final class AccessibilityManager {
+             }
+         } catch (RemoteException re) {
+             Log.e(LOG_TAG, "Error unregistering system action with actionId " + actionId + " ", re);
++        } catch (SecurityException e) {
++            RecentsApps.ignoreInRecentsApps(e);
+         }
+     }
+ 
+diff --git a/core/java/android/window/TaskSnapshotManager.java b/core/java/android/window/TaskSnapshotManager.java
+index 9466d98ff..c87bd6014 100644
+--- a/core/java/android/window/TaskSnapshotManager.java
++++ b/core/java/android/window/TaskSnapshotManager.java
+@@ -31,6 +31,7 @@ import android.util.Singleton;
+ import android.util.SparseArray;
+ 
+ import com.android.internal.annotations.GuardedBy;
++import com.android.internal.content.RecentsApps;
+ import com.android.window.flags.Flags;
+ 
+ import java.io.PrintWriter;
+@@ -138,6 +139,9 @@ public class TaskSnapshotManager {
+         } catch (RemoteException r) {
+             Log.e(TAG, "getTaskSnapshot fail: " + r);
+             throw r;
++        } catch (SecurityException e) {
++            RecentsApps.ignoreInRecentsApps(e);
++            return null;
+         } finally {
+             if (traceEnabled) {
+                 Trace.traceEnd(TRACE_TAG_WINDOW_MANAGER);
+@@ -222,6 +226,9 @@ public class TaskSnapshotManager {
+         } catch (RemoteException r) {
+             Log.e(TAG, "takeTaskSnapshot fail: " + r);
+             throw r;
++        } catch (SecurityException e) {
++            RecentsApps.ignoreInRecentsApps(e);
++            return null;
+         } finally {
+             if (traceEnabled) {
+                 Trace.traceEnd(TRACE_TAG_WINDOW_MANAGER);
+@@ -247,6 +254,8 @@ public class TaskSnapshotManager {
+                     ISnapshotManagerSingleton.get().registerTaskSnapshotListener(mInternalListener);
+                 } catch (RemoteException r) {
+                     Log.e(TAG, "registerTaskSnapshotListener fail: " + r);
++                } catch (SecurityException e) {
++                    RecentsApps.ignoreInRecentsApps(e);
+                 }
+             }
+             mInternalListener.registerLocalListener(listener);
+@@ -269,6 +278,8 @@ public class TaskSnapshotManager {
+                             mInternalListener);
+                 } catch (RemoteException r) {
+                     Log.e(TAG, "unregisterTaskSnapshotListener fail: " + r);
++                } catch (SecurityException e) {
++                    RecentsApps.ignoreInRecentsApps(e);
+                 }
+                 mInternalListener = null;
+             }
+diff --git a/core/java/com/android/internal/content/RecentsApps.java b/core/java/com/android/internal/content/RecentsApps.java
+index c8770a64f..2619b1377 100644
+--- a/core/java/com/android/internal/content/RecentsApps.java
++++ b/core/java/com/android/internal/content/RecentsApps.java
+@@ -4,17 +4,21 @@
+ 
+ package com.android.internal.content;
+ 
++import android.Manifest;
+ import android.annotation.NonNull;
+ import android.annotation.Nullable;
++import android.app.ActivityThread;
+ import android.content.pm.PackageManager;
+ import android.content.pm.SigningDetails;
+ import android.os.SystemProperties;
++import android.util.Log;
+ 
+ import com.android.server.pm.pkg.AndroidPackage;
+ 
+ import java.util.ArrayList;
+ import java.util.HexFormat;
+ import java.util.List;
++import java.util.Set;
+ 
+ /**
+  * Launchers which can show the recent apps and handle the gestures instead of the one of the ROM
+@@ -24,6 +28,8 @@ import java.util.List;
+  * @hide
+  */
+ public final class RecentsApps {
++    private static final String TAG = "RecentsApps";
++
+     /**
+      * Global setting: the package which SystemUI uses at the moment. It is the launcher of the ROM
+      * if the selected one is missing or crashes.
+@@ -39,6 +45,18 @@ public final class RecentsApps {
+                     "a86bdb059f28f265162d64ce6c8d9772901d227e741581d1f04a5ed132a574d0"},
+     };
+ 
++    /**
++     * What they need to start as a normal launcher. They get it with the right key, even if the
++     * user didn't choose them as the recents app.
++     */
++    private static final Set<String> LAUNCHER_PERMISSIONS = Set.of(
++            // Animations when apps are opened and closed
++            Manifest.permission.CONTROL_REMOTE_APP_TRANSITION_ANIMATIONS,
++            // Which displays have a home screen
++            Manifest.permission.INTERNAL_SYSTEM_WINDOW,
++            // When displays change, and to show the page on the left inside of the launcher
++            Manifest.permission.MANAGE_ACTIVITY_TASKS);
++
+     private RecentsApps() {}
+ 
+     /** The app which the user chose, or null for the launcher of the ROM. */
+@@ -66,13 +84,46 @@ public final class RecentsApps {
+         return pkg.getPackageName().equals(getSelectedPackage()) && isAllowed(pkg);
+     }
+ 
++    /** Whether the app gets a permission with the protection flag "recents". */
++    public static boolean shouldGrantPermission(@NonNull AndroidPackage pkg,
++            @NonNull String permissionName) {
++        return isSelected(pkg)
++                || (LAUNCHER_PERMISSIONS.contains(permissionName) && isAllowed(pkg));
++    }
++
++    /** Whether the package is on the list and has the right key. */
++    public static boolean isAllowed(@NonNull PackageManager pm, @NonNull String packageName) {
++        final byte[] certificate = getCertificate(packageName);
++        return certificate != null && pm.hasSigningCertificate(packageName, certificate,
++                PackageManager.CERT_INPUT_SHA256);
++    }
++
++    /**
++     * Whether this process belongs to an app on the list. It doesn't check the key, so it must not
++     * allow anything which the system server refuses.
++     */
++    public static boolean isCurrentApp() {
++        final String packageName = ActivityThread.currentPackageName();
++        return packageName != null && getCertificate(packageName) != null;
++    }
++
++    /**
++     * For calls which these apps can do without: they do nothing instead of crashing the app if the
++     * permission is missing. All other apps still get the exception.
++     */
++    public static void ignoreInRecentsApps(@NonNull SecurityException e) {
++        if (!isCurrentApp()) {
++            throw e;
++        }
++        Log.w(TAG, "Ignored: " + e.getMessage());
++    }
++
+     /** The installed apps which the user can choose. */
+     @NonNull
+     public static List<String> getInstalledPackages(@NonNull PackageManager pm) {
+         final List<String> packageNames = new ArrayList<>();
+         for (String[] app : APPS) {
+-            if (pm.hasSigningCertificate(app[0], getCertificate(app[0]),
+-                    PackageManager.CERT_INPUT_SHA256)) {
++            if (isAllowed(pm, app[0])) {
+                 packageNames.add(app[0]);
+             }
+         }
+diff --git a/packages/SettingsProvider/src/com/android/providers/settings/SettingsProvider.java b/packages/SettingsProvider/src/com/android/providers/settings/SettingsProvider.java
+index 85e356141..670f853e0 100644
+--- a/packages/SettingsProvider/src/com/android/providers/settings/SettingsProvider.java
++++ b/packages/SettingsProvider/src/com/android/providers/settings/SettingsProvider.java
+@@ -129,6 +129,7 @@ import com.android.internal.annotations.GuardedBy;
+ import com.android.internal.annotations.VisibleForTesting;
+ import com.android.internal.content.MicrogUtils;
+ import com.android.internal.content.PackageMonitor;
++import com.android.internal.content.RecentsApps;
+ import com.android.internal.display.BrightnessUtils;
+ import com.android.internal.display.RefreshRateSettingsUtils;
+ import com.android.internal.os.BackgroundThread;
+@@ -2549,7 +2550,9 @@ public class SettingsProvider extends ContentProvider {
+         if (ai.isSystemApp() || ai.isSignedWithPlatformKey()) {
+             return;
+         }
+-        if ((ai.flags & ApplicationInfo.FLAG_TEST_ONLY) == 0) {
++        // The Pixel Launcher is a normal app here, but reads the same settings as Pounce
++        if ((ai.flags & ApplicationInfo.FLAG_TEST_ONLY) == 0
++                && !RecentsApps.isAllowed(getContext().getPackageManager(), ai.packageName)) {
+             // Skip checking readable annotations for test_only apps
+             checkReadableAnnotation(settingsType, settingName, ai.targetSdkVersion);
+         }
+diff --git a/services/permission/java/com/android/server/permission/access/permission/AppIdPermissionPolicy.kt b/services/permission/java/com/android/server/permission/access/permission/AppIdPermissionPolicy.kt
+index 18464db3c..7e73ccafd 100644
+--- a/services/permission/java/com/android/server/permission/access/permission/AppIdPermissionPolicy.kt
++++ b/services/permission/java/com/android/server/permission/access/permission/AppIdPermissionPolicy.kt
+@@ -1901,8 +1901,11 @@ class AppIdPermissionPolicy : SchemePolicy() {
+             // Special permission for the recents app.
+             return true
+         }
+-        if (permission.isRecents && RecentsApps.isSelected(androidPackage)) {
+-            // The recents app which the user chose.
++        if (
++            permission.isRecents &&
++                RecentsApps.shouldGrantPermission(androidPackage, permission.name)
++        ) {
++            // The recents app which the user chose, or a launcher which could be it.
+             return true
+         }
+         if (permission.isModule && packageState.apexModuleName != null) {

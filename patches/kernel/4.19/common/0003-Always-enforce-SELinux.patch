@@ -1,0 +1,20 @@
+Subject: [PATCH] Always enforce SELinux
+
+Removes permissive mode from the kernel: no enforcing=0, setenforce 0 or variable which an exploit could change.
+Without its text the option can't be chosen anymore, so a defconfig of a manufacturer can't turn it on again.
+---
+diff --git a/security/selinux/Kconfig b/security/selinux/Kconfig
+--- a/security/selinux/Kconfig
++++ b/security/selinux/Kconfig
+@@ -47,9 +47,9 @@ config SECURITY_SELINUX_DISABLE
+ 	  If you are unsure how to answer this question, answer N.
+ 
+ config SECURITY_SELINUX_DEVELOP
+-	bool "NSA SELinux Development Support"
++	bool
+ 	depends on SECURITY_SELINUX
+-	default y
++	default n
+ 	help
+ 	  This enables the development support option of NSA SELinux,
+ 	  which is useful for experimenting with SELinux and developing

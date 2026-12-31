@@ -1,0 +1,63 @@
+Subject: [PATCH] Keep Play services running in battery saver
+
+The list in sysconfig files only worked for system apps. Used after the next restart.
+---
+diff --git a/apex/jobscheduler/service/java/com/android/server/DeviceIdleController.java b/apex/jobscheduler/service/java/com/android/server/DeviceIdleController.java
+index 88e91bd75..1eb2eef73 100644
+--- a/apex/jobscheduler/service/java/com/android/server/DeviceIdleController.java
++++ b/apex/jobscheduler/service/java/com/android/server/DeviceIdleController.java
+@@ -107,6 +107,7 @@ import android.util.Xml;
+ import com.android.internal.annotations.GuardedBy;
+ import com.android.internal.annotations.VisibleForTesting;
+ import com.android.internal.app.IBatteryStats;
++import com.android.internal.content.MicrogUtils;
+ import com.android.internal.util.ArrayUtils;
+ import com.android.internal.util.DumpUtils;
+ import com.android.internal.util.FastXmlSerializer;
+@@ -119,6 +120,7 @@ import com.android.server.deviceidle.Flags;
+ import com.android.server.deviceidle.IDeviceIdleConstraint;
+ import com.android.server.deviceidle.TvConstraintController;
+ import com.android.server.net.NetworkPolicyManagerInternal;
++import com.android.server.pm.pkg.AndroidPackage;
+ import com.android.server.utils.UserSettingDeviceConfigMediator;
+ import com.android.server.wm.ActivityTaskManagerInternal;
+ 
+@@ -2693,6 +2695,18 @@ public class DeviceIdleController extends SystemService
+         return array;
+     }
+ 
++    /** Finds an app of the system, or Play services which the user has installed. */
++    private ApplicationInfo getAllowlistedApp(String packageName)
++            throws PackageManager.NameNotFoundException {
++        int flags = PackageManager.MATCH_ANY_USER;
++        final AndroidPackage pkg =
++                getLocalService(PackageManagerInternal.class).getPackage(packageName);
++        if (pkg == null || !MicrogUtils.isPlayServices(pkg)) {
++            flags |= PackageManager.MATCH_SYSTEM_ONLY;
++        }
++        return mPackageManager.getApplicationInfo(packageName, flags);
++    }
++
+     @Override
+     public void onStart() {
+         mPackageManager = getContext().getPackageManager();
+@@ -2710,8 +2724,7 @@ public class DeviceIdleController extends SystemService
+                     // pre-installed on FULL users. Look for pre-installed system
+                     // apps across all users to make sure they're properly
+                     // allowlisted.
+-                    ApplicationInfo ai = mPackageManager.getApplicationInfo(pkg,
+-                            PackageManager.MATCH_ANY_USER | PackageManager.MATCH_SYSTEM_ONLY);
++                    ApplicationInfo ai = getAllowlistedApp(pkg);
+                     int appid = UserHandle.getAppId(ai.uid);
+                     mPowerSaveWhitelistAppsExceptIdle.put(ai.packageName, appid);
+                     mPowerSaveWhitelistSystemAppIdsExceptIdle.put(appid, true);
+@@ -2727,8 +2740,7 @@ public class DeviceIdleController extends SystemService
+                     // pre-installed on FULL users. Look for pre-installed system
+                     // apps across all users to make sure they're properly
+                     // allowlisted.
+-                    ApplicationInfo ai = mPackageManager.getApplicationInfo(pkg,
+-                            PackageManager.MATCH_ANY_USER | PackageManager.MATCH_SYSTEM_ONLY);
++                    ApplicationInfo ai = getAllowlistedApp(pkg);
+                     int appid = UserHandle.getAppId(ai.uid);
+                     // These apps are on both the whitelist-except-idle as well
+                     // as the full whitelist, so they apply in all cases.

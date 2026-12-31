@@ -1,0 +1,383 @@
+Subject: [PATCH] Add a permission for root
+
+A permission like the others: the user allows it in the dialog or in the settings. Apps which have it in their manifest
+can look into /system/xbin, also before that. Only these apps and the ones of the system can see that it exists, Play
+services can't.
+---
+diff --git a/core/res/res/values/foxi_strings.xml b/core/res/res/values/foxi_strings.xml
+new file mode 100644
+index 000000000..a653df2e7
+--- /dev/null
++++ b/core/res/res/values/foxi_strings.xml
+@@ -0,0 +1,10 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++     SPDX-License-Identifier: Apache-2.0
++-->
++<resources>
++    <!-- Name of the permission for root, in the settings of an app -->
++    <string name="foxirom_permission_root">Root access</string>
++    <!-- In the dialog: Allow APP to ...? -->
++    <string name="foxirom_permission_root_description">get full control of this device (root)</string>
++</resources>
+diff --git a/core/res/res/values/symbols.xml b/core/res/res/values/symbols.xml
+index f20a2b6a0..173ef68e5 100644
+--- a/core/res/res/values/symbols.xml
++++ b/core/res/res/values/symbols.xml
+@@ -6626,4 +6626,7 @@
+   <java-symbol type="drawable" name="ic_cross_device_sync_airplane" />
+   <!-- Disable the Video Capability over IWLAN when Wi-Fi Calling is turned off  -->
+   <java-symbol type="bool" name="config_disable_video_capability_when_wfc_off" />
++  <!-- Root -->
++  <java-symbol type="string" name="foxirom_permission_root" />
++  <java-symbol type="string" name="foxirom_permission_root_description" />
+   </resources>
+diff --git a/services/core/java/com/android/server/pm/permission/DefaultPermissionGrantPolicy.java b/services/core/java/com/android/server/pm/permission/DefaultPermissionGrantPolicy.java
+index 00bd46f50..2dcb42731 100644
+--- a/services/core/java/com/android/server/pm/permission/DefaultPermissionGrantPolicy.java
++++ b/services/core/java/com/android/server/pm/permission/DefaultPermissionGrantPolicy.java
+@@ -454,7 +454,8 @@ final class DefaultPermissionGrantPolicy {
+                     || (filterPermissions != null && !filterPermissions.contains(permission))) {
+                 continue;
+             }
+-            if (perm.isRuntime()) {
++            // The user decides about root, also for adb
++            if (perm.isRuntime() && !RootPermission.NAME.equals(permission)) {
+                 permissions.add(permission);
+             }
+         }
+diff --git a/services/core/java/com/android/server/pm/permission/RootPermission.java b/services/core/java/com/android/server/pm/permission/RootPermission.java
+new file mode 100644
+index 000000000..610d09add
+--- /dev/null
++++ b/services/core/java/com/android/server/pm/permission/RootPermission.java
+@@ -0,0 +1,40 @@
++/*
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++package com.android.server.pm.permission;
++
++import android.annotation.NonNull;
++import android.annotation.Nullable;
++
++import com.android.server.pm.pkg.AndroidPackage;
++
++import java.util.Set;
++
++/** The permission to use root, see HiddenPermissions.kt and RootService. */
++public final class RootPermission {
++    /** The name which root apps have used since the first su programs. */
++    public static final String NAME = "android.permission.ACCESS_SUPERUSER";
++
++    /**
++     * The settings don't show unknown permissions of "android" itself. This is the package of adb,
++     * which needs the permission too.
++     */
++    public static final String OWNER = "com.android.shell";
++
++    /** Never get root and don't know that it exists: Play services by Google or microG. */
++    private static final Set<String> PLAY_SERVICES =
++            Set.of("com.google.android.gms", "com.google.android.gsf", "com.android.vending");
++
++    private RootPermission() {}
++
++    public static boolean isPlayServices(@NonNull String packageName) {
++        return PLAY_SERVICES.contains(packageName);
++    }
++
++    /** Whether the app says that it uses root. The user still has to allow it. */
++    public static boolean isRequestedBy(@Nullable AndroidPackage pkg) {
++        return pkg != null && !isPlayServices(pkg.getPackageName())
++                && pkg.getRequestedPermissions().contains(NAME);
++    }
++}
+diff --git a/services/permission/java/com/android/server/permission/access/permission/AppIdPermissionPolicy.kt b/services/permission/java/com/android/server/permission/access/permission/AppIdPermissionPolicy.kt
+index 35f3b4872..2e3ff1698 100644
+--- a/services/permission/java/com/android/server/permission/access/permission/AppIdPermissionPolicy.kt
++++ b/services/permission/java/com/android/server/permission/access/permission/AppIdPermissionPolicy.kt
+@@ -481,7 +481,8 @@ class AppIdPermissionPolicy : SchemePolicy() {
+             oldState.externalState.packageStates[packageState.packageName]?.androidPackage
+         val isPackageSigningChanged =
+             oldNewPackage != null && androidPackage.signingDetails != oldNewPackage.signingDetails
+-        androidPackage.permissions.forEachIndexed { _, parsedPermission ->
++        val declaredPermissions = HiddenPermissions.getDeclaredPermissions(androidPackage)
++        declaredPermissions.forEachIndexed { _, parsedPermission ->
+             val newPermissionInfo =
+                 PackageInfoUtils.generatePermissionInfo(
+                     parsedPermission,
+@@ -686,7 +687,9 @@ class AppIdPermissionPolicy : SchemePolicy() {
+             if (
+                 updatedPermission.packageName == packageName &&
+                     (packageState == null ||
+-                        androidPackage!!.permissions.noneIndexed { _, it ->
++                        HiddenPermissions.getDeclaredPermissions(androidPackage!!).noneIndexed {
++                            _,
++                            it ->
+                             !it.isTree && it.name == permissionName
+                         }) &&
+                     (disabledSystemPackage?.permissions?.anyIndexed { _, it ->
+diff --git a/services/permission/java/com/android/server/permission/access/permission/HiddenPermissions.kt b/services/permission/java/com/android/server/permission/access/permission/HiddenPermissions.kt
+new file mode 100644
+index 000000000..4b3d38982
+--- /dev/null
++++ b/services/permission/java/com/android/server/permission/access/permission/HiddenPermissions.kt
+@@ -0,0 +1,107 @@
++/*
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++package com.android.server.permission.access.permission
++
++import android.content.Context
++import android.content.pm.PermissionInfo
++import android.os.Process
++import android.system.ErrnoException
++import android.system.Os
++import android.system.OsConstants
++import com.android.internal.R
++import com.android.internal.pm.pkg.component.ParsedPermission
++import com.android.internal.pm.pkg.component.ParsedPermissionImpl
++import com.android.server.permission.access.GetStateScope
++import com.android.server.permission.access.immutable.*
++import com.android.server.pm.permission.RootPermission
++import com.android.server.pm.pkg.AndroidPackage
++import libcore.util.EmptyArray
++
++/**
++ * Permissions which most apps can't see: for them it is as if nobody had defined these.
++ *
++ * The one for root is only defined here. Every app can read the APKs of the system and
++ * platform.xml, so it would be visible there.
++ */
++object HiddenPermissions {
++    /** Not defined by this ROM, but other ROMs and apps know it. */
++    private const val FAKE_SIGNATURE = "android.permission.FAKE_SIGNATURE"
++
++    /** Owns /system/xbin, see fs_config.cpp */
++    private const val ROOT_GROUP = "foxirom_root"
++
++    /** Another root solution, then we stay out of its way. foxirom_sud looks for the same file. */
++    private val hasOtherRoot: Boolean =
++        try {
++            Os.lstat("/system/bin/su")
++            true
++        } catch (e: ErrnoException) {
++            e.errno != OsConstants.ENOENT
++        }
++
++    private val rootPermission: ParsedPermission =
++        ParsedPermissionImpl().apply {
++            setName(RootPermission.NAME)
++            setPackageName(RootPermission.OWNER)
++            // Runtime only: old apps would get it without a question
++            setProtectionLevel(
++                PermissionInfo.PROTECTION_DANGEROUS or PermissionInfo.PROTECTION_FLAG_RUNTIME_ONLY
++            )
++        }
++
++    fun isHidden(permissionName: String): Boolean =
++        permissionName == RootPermission.NAME || permissionName == FAKE_SIGNATURE
++
++    /** The permissions in the manifest of a package, and the one for root. */
++    fun getDeclaredPermissions(androidPackage: AndroidPackage): List<ParsedPermission> =
++        if (androidPackage.packageName == RootPermission.OWNER) {
++            androidPackage.permissions + rootPermission
++        } else {
++            androidPackage.permissions
++        }
++
++    /** The texts for the dialog and the settings, in the current language. */
++    fun addTexts(permissionInfo: PermissionInfo, context: Context) {
++        if (permissionInfo.name == RootPermission.NAME) {
++            permissionInfo.nonLocalizedLabel = context.getText(R.string.foxirom_permission_root)
++            permissionInfo.nonLocalizedDescription =
++                context.getText(R.string.foxirom_permission_root_description)
++        }
++    }
++
++    /**
++     * The group for an app which says that it uses root, also before the user allows it: the app has
++     * to find the su program to ask for it.
++     */
++    fun GetStateScope.getRootGids(appId: Int): IntArray {
++        if (!requestsRoot(appId) || hasOtherRoot) {
++            return EmptyArray.INT
++        }
++        val gid = Process.getGidForName(ROOT_GROUP)
++        return if (gid > 0) intArrayOf(gid) else EmptyArray.INT
++    }
++
++    /** Whether an app is one of the system, or says that it uses root. */
++    fun GetStateScope.canSeeHiddenPermissions(appId: Int): Boolean {
++        if (appId < Process.FIRST_APPLICATION_UID) {
++            // Android itself and adb
++            return true
++        }
++        // Isolated processes have no package here
++        val packageNames = state.externalState.appIdPackageNames[appId] ?: return false
++        if (packageNames.anyIndexed { _, it -> RootPermission.isPlayServices(it) }) {
++            return false
++        }
++        return requestsRoot(appId) ||
++            packageNames.anyIndexed { _, it ->
++                state.externalState.packageStates[it]?.isSystem == true
++            }
++    }
++
++    private fun GetStateScope.requestsRoot(appId: Int): Boolean =
++        state.externalState.appIdPackageNames[appId]?.anyIndexed { _, it ->
++            RootPermission.isRequestedBy(state.externalState.packageStates[it]?.androidPackage)
++        } == true
++}
+diff --git a/services/permission/java/com/android/server/permission/access/permission/PermissionService.kt b/services/permission/java/com/android/server/permission/access/permission/PermissionService.kt
+index be35a3161..f0338dac5 100644
+--- a/services/permission/java/com/android/server/permission/access/permission/PermissionService.kt
++++ b/services/permission/java/com/android/server/permission/access/permission/PermissionService.kt
+@@ -103,6 +103,7 @@ import com.android.server.pm.permission.LegacyPermissionState
+ import com.android.server.pm.permission.Permission as LegacyPermission2
+ import com.android.server.pm.permission.PermissionManagerServiceInterface
+ import com.android.server.pm.permission.PermissionManagerServiceInternal
++import com.android.server.pm.permission.RootPermission
+ import com.android.server.pm.pkg.AndroidPackage
+ import com.android.server.pm.pkg.PackageState
+ import com.android.server.privatecompute.PrivateComputeStatsLogUtil
+@@ -245,6 +246,18 @@ class PermissionService(private val service: AccessCheckingService) :
+             }
+         }
+ 
++    /**
++     * Whether an app can know about a permission. Internal callers can keep the identity of the app
++     * which called them, that is fine: nothing in Android needs the hidden ones.
++     */
++    private fun isPermissionVisibleToUid(permissionName: String, uid: Int): Boolean =
++        !HiddenPermissions.isHidden(permissionName) || canUidSeeHiddenPermissions(uid)
++
++    private fun canUidSeeHiddenPermissions(uid: Int): Boolean =
++        service.getState {
++            with(HiddenPermissions) { canSeeHiddenPermissions(UserHandle.getAppId(uid)) }
++        }
++
+     override fun getPermissionInfo(
+         permissionName: String,
+         flags: Int,
+@@ -262,7 +275,14 @@ class PermissionService(private val service: AccessCheckingService) :
+                 service.getState { with(policy) { getPermissions()[permissionName] } }
+                     ?: return null
+ 
+-            if (!snapshot.isPackageVisibleToUid(permission.packageName, callingUid)) {
++            // The owner of a hidden one doesn't matter
++            val isVisible =
++                if (HiddenPermissions.isHidden(permissionName)) {
++                    canUidSeeHiddenPermissions(callingUid)
++                } else {
++                    snapshot.isPackageVisibleToUid(permission.packageName, callingUid)
++                }
++            if (!isVisible) {
+                 return null
+             }
+ 
+@@ -286,6 +306,7 @@ class PermissionService(private val service: AccessCheckingService) :
+     ): PermissionInfo =
+         @Suppress("DEPRECATION")
+         PermissionInfo(permissionInfo).apply {
++            HiddenPermissions.addTexts(this, context)
+             // All Permission objects are registered so the PermissionInfo generated for it should
+             // also have FLAG_INSTALLED.
+             this.flags = this.flags or PermissionInfo.FLAG_INSTALLED
+@@ -331,7 +352,9 @@ class PermissionService(private val service: AccessCheckingService) :
+             return permissions.mapNotNullIndexedTo(ArrayList()) { _, _, permission ->
+                 if (
+                     permission.groupName == permissionGroupName &&
+-                        snapshot.isPackageVisibleToUid(permission.packageName, callingUid)
++                        (snapshot.isPackageVisibleToUid(permission.packageName, callingUid) ||
++                            HiddenPermissions.isHidden(permission.name)) &&
++                        isPermissionVisibleToUid(permission.name, callingUid)
+                 ) {
+                     permission.generatePermissionInfo(flags)
+                 } else {
+@@ -376,9 +399,13 @@ class PermissionService(private val service: AccessCheckingService) :
+         requireNotNull(packageName) { "packageName cannot be null" }
+ 
+         val permissions = service.getState { with(policy) { getPermissions() } }
++        val callingUid = Binder.getCallingUid()
+ 
+         return permissions.mapNotNullIndexedTo(ArraySet()) { _, _, permission ->
+-            if (permission.packageName == packageName) {
++            if (
++                permission.packageName == packageName &&
++                    isPermissionVisibleToUid(permission.name, callingUid)
++            ) {
+                 permission.name
+             } else {
+                 null
+@@ -563,7 +590,10 @@ class PermissionService(private val service: AccessCheckingService) :
+ 
+     override fun checkUidPermission(uid: Int, permissionName: String, deviceId: String): Int {
+         val userId = UserHandle.getUserId(uid)
+-        if (!userManagerInternal.exists(userId)) {
++        if (
++            !userManagerInternal.exists(userId) ||
++                !isPermissionVisibleToUid(permissionName, Binder.getCallingUid())
++        ) {
+             return PackageManager.PERMISSION_DENIED
+         }
+ 
+@@ -644,7 +674,10 @@ class PermissionService(private val service: AccessCheckingService) :
+         deviceId: String,
+         userId: Int,
+     ): Int {
+-        if (!userManagerInternal.exists(userId)) {
++        if (
++            !userManagerInternal.exists(userId) ||
++                !isPermissionVisibleToUid(permissionName, Binder.getCallingUid())
++        ) {
+             return PackageManager.PERMISSION_DENIED
+         }
+ 
+@@ -733,6 +766,7 @@ class PermissionService(private val service: AccessCheckingService) :
+             return emptySet()
+         }
+ 
++        val callingUid = Binder.getCallingUid()
+         service.getState {
+             val permissionFlags =
+                 with(policy) { getUidPermissionFlags(packageState.appId, userId) }
+@@ -745,7 +779,7 @@ class PermissionService(private val service: AccessCheckingService) :
+                         userId,
+                         permissionName,
+                         VirtualDeviceManager.PERSISTENT_DEVICE_ID_DEFAULT,
+-                    )
++                    ) && isPermissionVisibleToUid(permissionName, callingUid)
+                 ) {
+                     permissionName
+                 } else {
+@@ -764,10 +798,11 @@ class PermissionService(private val service: AccessCheckingService) :
+             // permission state is not found, now we always return at least global GIDs. This is
+             // more consistent with the pre-S-refactor behavior. This is also because we are now
+             // actively trimming the per-UID objects when empty.
++            val gids = GrowingIntArray.wrap(globalGids)
++            gids.addAll(with(HiddenPermissions) { getRootGids(appId) })
+             val permissionFlags =
+-                with(policy) { getUidPermissionFlags(appId, userId) } ?: return globalGids.copyOf()
++                with(policy) { getUidPermissionFlags(appId, userId) } ?: return gids.toArray()
+ 
+-            val gids = GrowingIntArray.wrap(globalGids)
+             permissionFlags.forEachIndexed { _, permissionName, flags ->
+                 if (!PermissionFlags.isPermissionGranted(flags)) {
+                     return@forEachIndexed
+@@ -1033,6 +1068,14 @@ class PermissionService(private val service: AccessCheckingService) :
+ 
+         val androidPackage = packageState.androidPackage!!
+         val packageName = packageState.packageName
++        if (isGranted && permissionName == RootPermission.NAME && !canManageRolePermission) {
++            // Only the dialog and the settings. Not "pm grant" or "adb install -g": with these adb
++            // could give root to itself, or to any app.
++            if (reportError) {
++                throw SecurityException("Only the user can allow root")
++            }
++            return
++        }
+         when {
+             permission.isDevelopment -> {}
+             permission.isRole -> {

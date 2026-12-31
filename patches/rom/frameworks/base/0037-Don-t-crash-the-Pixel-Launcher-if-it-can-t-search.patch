@@ -1,0 +1,41 @@
+Subject: [PATCH] Don't crash the Pixel Launcher if it can't search
+
+Only the recents app can use the search service. The other launchers on the list are ignored now instead of refused.
+---
+diff --git a/services/searchui/java/com/android/server/searchui/SearchUiManagerService.java b/services/searchui/java/com/android/server/searchui/SearchUiManagerService.java
+index c25970173..ba9fc1dd3 100644
+--- a/services/searchui/java/com/android/server/searchui/SearchUiManagerService.java
++++ b/services/searchui/java/com/android/server/searchui/SearchUiManagerService.java
+@@ -31,15 +31,18 @@ import android.app.search.SearchContext;
+ import android.app.search.SearchSessionId;
+ import android.app.search.SearchTargetEvent;
+ import android.content.Context;
++import android.content.pm.PackageManagerInternal;
+ import android.os.Binder;
+ import android.os.IBinder;
+ import android.os.ResultReceiver;
+ import android.os.ShellCallback;
+ import android.util.Slog;
+ 
++import com.android.internal.content.RecentsApps;
+ import com.android.server.LocalServices;
+ import com.android.server.infra.AbstractMasterSystemService;
+ import com.android.server.infra.FrameworkResourcesServiceNameResolver;
++import com.android.server.pm.pkg.AndroidPackage;
+ import com.android.server.wm.ActivityTaskManagerInternal;
+ 
+ import java.io.FileDescriptor;
+@@ -166,6 +169,13 @@ public class SearchUiManagerService extends
+             }
+             if (!(mServiceNameResolver.isTemporary(userId)
+                     || mActivityTaskManagerInternal.isCallerRecents(Binder.getCallingUid()))) {
++                final AndroidPackage pkg = LocalServices.getService(PackageManagerInternal.class)
++                        .getPackage(Binder.getCallingUid());
++                if (pkg != null && RecentsApps.isAllowed(pkg)) {
++                    // The Pixel Launcher also needs a session as a normal launcher, or it crashes.
++                    // It searches on its own if nobody answers.
++                    return;
++                }
+ 
+                 String msg = "Permission Denial: " + func + " from pid=" + Binder.getCallingPid()
+                         + ", uid=" + Binder.getCallingUid();

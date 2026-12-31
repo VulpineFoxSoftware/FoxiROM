@@ -1,0 +1,141 @@
+Subject: [PATCH] Pin the recents app instead of the home app
+
+PinnerService locks files in the memory, so that they are never read again. SystemUI always needs the
+app for the recents and gestures. If the user chooses another one, the new one is pinned instead.
+WebView isn't pinned anymore: that were 20 MB, even if no app used it.
+---
+diff --git a/core/res/res/values/config.xml b/core/res/res/values/config.xml
+index 2ed0decd7..ba23268ee 100644
+--- a/core/res/res/values/config.xml
++++ b/core/res/res/values/config.xml
+@@ -4927,7 +4927,8 @@
+          True if camera app should be pinned via Pinner Service -->
+     <bool name="config_pinnerCameraApp">false</bool>
+ 
+-    <!-- Default: 60 MB. Bytes that the PinnerService will pin for Home app -->
++    <!-- Default: 60 MB. Bytes that the PinnerService will pin for the app for the recents and
++         gestures -->
+     <integer name="config_pinnerHomePinBytes">62914560</integer>
+ 
+     <!-- Default: 80 MB. Bytes that the PinnerService will pin for Camera app -->
+@@ -4940,8 +4941,9 @@
+      <!-- Default: 60 MB. Bytes that the PinnerService will pin for Assistant -->
+     <integer name="config_pinnerAssistantPinBytes">62914560</integer>
+ 
+-    <!-- Default: 20 MB. Bytes that the PinnerService will pin for WebView -->
+-    <integer name="config_pinnerWebviewPinBytes">20971520</integer>
++    <!-- Default: 0 (20 MB in AOSP). Bytes that the PinnerService will pin for WebView, even if no
++         app uses it -->
++    <integer name="config_pinnerWebviewPinBytes">0</integer>
+ 
+     <!-- Maximum memory that PinnerService will pin for apps expressed
+          as a percentage of total device memory [0,100].
+diff --git a/services/core/java/com/android/server/pinner/PinnerService.java b/services/core/java/com/android/server/pinner/PinnerService.java
+index 5cdedf78a..4f2b866ae 100644
+--- a/services/core/java/com/android/server/pinner/PinnerService.java
++++ b/services/core/java/com/android/server/pinner/PinnerService.java
+@@ -31,6 +31,7 @@ import android.app.UidObserver;
+ import android.app.pinner.IPinnerService;
+ import android.app.pinner.PinnedFileStat;
+ import android.content.BroadcastReceiver;
++import android.content.ComponentName;
+ import android.content.Context;
+ import android.content.Intent;
+ import android.content.IntentFilter;
+@@ -60,6 +61,7 @@ import android.provider.Settings;
+ import android.system.ErrnoException;
+ import android.system.Os;
+ import android.system.OsConstants;
++import android.text.TextUtils;
+ import android.util.ArrayMap;
+ import android.util.ArraySet;
+ import android.util.Slog;
+@@ -67,6 +69,7 @@ import android.util.Slog;
+ import com.android.internal.annotations.GuardedBy;
+ import com.android.internal.annotations.VisibleForTesting;
+ import com.android.internal.app.ResolverActivity;
++import com.android.internal.content.RecentsApps;
+ import com.android.internal.os.BackgroundThread;
+ import com.android.internal.util.DumpUtils;
+ import com.android.internal.util.function.pooled.PooledLambda;
+@@ -275,6 +278,7 @@ public final class PinnerService extends SystemService {
+ 
+         registerUidListener();
+         registerUserSetupCompleteListener();
++        registerRecentsAppListener();
+ 
+         mDeviceConfigInterface.addOnPropertiesChangedListener(DEVICE_CONFIG_NAMESPACE_ANON_SIZE,
+                 new HandlerExecutor(mPinnerHandler), mDeviceConfigAnonSizeListener);
+@@ -406,6 +410,26 @@ public final class PinnerService extends SystemService {
+                 }, UserHandle.USER_ALL);
+     }
+ 
++    /** Pins the new app for the recents and gestures when SystemUI uses another one. */
++    private void registerRecentsAppListener() {
++        if (mConfiguredHomePinBytes <= 0) {
++            return;
++        }
++        mContext.getContentResolver().registerContentObserver(
++                Settings.Global.getUriFor(RecentsApps.ACTIVE_SETTING), false,
++                new ContentObserver(mPinnerHandler) {
++                    @Override
++                    public void onChange(boolean selfChange) {
++                        // It's empty while SystemUI looks for the new one
++                        if (!TextUtils.isEmpty(Settings.Global.getString(
++                                mContext.getContentResolver(), RecentsApps.ACTIVE_SETTING))) {
++                            sendPinAppMessage(KEY_HOME, ActivityManager.getCurrentUser(),
++                                    true /* force */);
++                        }
++                    }
++                });
++    }
++
+     private void registerUidListener() {
+         try {
+             mAm.registerUidObserver(new UidObserver() {
+@@ -518,7 +542,27 @@ public final class PinnerService extends SystemService {
+         return info;
+     }
+ 
++    /**
++     * The app for the recents and gestures, because SystemUI needs it all the time. It can be
++     * another one than the home app.
++     */
+     private ApplicationInfo getHomeInfo(int userHandle) {
++        String packageName = Settings.Global.getString(mContext.getContentResolver(),
++                RecentsApps.ACTIVE_SETTING);
++        if (TextUtils.isEmpty(packageName)) {
++            final ComponentName component = ComponentName.unflattenFromString(mContext.getString(
++                    com.android.internal.R.string.config_recentsComponentName));
++            packageName = component != null ? component.getPackageName() : null;
++        }
++        if (packageName != null) {
++            try {
++                return mContext.getPackageManager().getApplicationInfoAsUser(packageName,
++                        PackageManager.MATCH_DIRECT_BOOT_AWARE
++                                | PackageManager.MATCH_DIRECT_BOOT_UNAWARE, userHandle);
++            } catch (PackageManager.NameNotFoundException e) {
++                Slog.w(TAG, "The recents app is missing: " + packageName);
++            }
++        }
+         Intent intent = mAtmInternal.getHomeIntent();
+         return getApplicationInfoForIntent(intent, userHandle, false);
+     }
+@@ -715,7 +759,7 @@ public final class PinnerService extends SystemService {
+             case KEY_CAMERA:
+                 return "Camera";
+             case KEY_HOME:
+-                return "Home";
++                return "Recents";
+             case KEY_ASSISTANT:
+                 return "Assistant";
+             default:
+@@ -1297,7 +1341,7 @@ public final class PinnerService extends SystemService {
+                     mConfiguredMaxPinnedMemoryPercentage);
+             pw.format("   Maximum Pinner quota: %d bytes (%.2f MB)\n", mConfiguredMaxPinnedMemory,
+                     mConfiguredMaxPinnedMemory / bytesPerMB);
+-            pw.format("   Max Home App Pin Bytes (without deps): %d (%.2f MB)\n",
++            pw.format("   Max Recents App Pin Bytes (without deps): %d (%.2f MB)\n",
+                     mConfiguredHomePinBytes, mConfiguredHomePinBytes / bytesPerMB);
+             pw.format("   Max Assistant App Pin Bytes (without deps): %d (%.2f MB)\n",
+                     mConfiguredAssistantPinBytes, mConfiguredAssistantPinBytes / bytesPerMB);

@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+     SPDX-License-Identifier: GPL-3.0-or-later
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.foxirom.appsource">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <!-- gplayapi tells Google which versions are installed -->
+    <queries>
+        <package android:name="com.android.vending" />
+        <package android:name="com.google.android.gms" />
+    </queries>
+
+    <application
+        android:allowBackup="false"
+        android:label="FoxiROM app downloads"
+        android:usesCleartextTraffic="false">
+
+        <!-- Only for apps which can install apps -->
+        <provider
+            android:name=".AppSourceProvider"
+            android:authorities="org.foxirom.appsource"
+            android:exported="true"
+            android:permission="android.permission.INSTALL_PACKAGES" />
+    </application>
+</manifest>

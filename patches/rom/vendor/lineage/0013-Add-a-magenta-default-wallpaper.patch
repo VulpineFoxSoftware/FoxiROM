@@ -1,0 +1,131 @@
+Subject: [PATCH] Add a magenta default wallpaper
+
+One image for all devices. The first wallpaper in the list is always the default one.
+---
+diff --git a/config/common_mobile.mk b/config/common_mobile.mk
+index 68a0339..f9749be 100644
+--- a/config/common_mobile.mk
++++ b/config/common_mobile.mk
+@@ -14,6 +14,13 @@ PRODUCT_PRODUCT_PROPERTIES += \
+     ro.config.notification_sound=Argon.ogg \
+     ro.config.alarm_alert=Hassium.ogg
+ 
++# Default wallpaper, also the first one in the list
++PRODUCT_PACKAGES += \
++    foxirom_default_wallpaper.png
++
++PRODUCT_PRODUCT_PROPERTIES += \
++    ro.config.wallpaper=/product/media/foxirom_default_wallpaper.png
++
+ # Apps
+ PRODUCT_PACKAGES += \
+     AvatarPicker \
+diff --git a/wallpaper/Android.bp b/wallpaper/Android.bp
+new file mode 100644
+index 0000000..eed095e
+--- /dev/null
++++ b/wallpaper/Android.bp
+@@ -0,0 +1,23 @@
++//
++// SPDX-License-Identifier: Apache-2.0
++//
++
++// FoxiROM's default wallpaper is drawn by a script, so its colors are easy to change
++python_binary_host {
++    name: "foxirom_make_wallpaper",
++    main: "make-wallpaper.py",
++    srcs: ["make-wallpaper.py"],
++}
++
++genrule {
++    name: "gen-foxirom_default_wallpaper.png",
++    tools: ["foxirom_make_wallpaper"],
++    out: ["foxirom_default_wallpaper.png"],
++    cmd: "$(location foxirom_make_wallpaper) $(out)",
++}
++
++prebuilt_media {
++    name: "foxirom_default_wallpaper.png",
++    src: ":gen-foxirom_default_wallpaper.png",
++    product_specific: true,
++}
+diff --git a/wallpaper/make-wallpaper.py b/wallpaper/make-wallpaper.py
+new file mode 100755
+index 0000000..dee3757
+--- /dev/null
++++ b/wallpaper/make-wallpaper.py
+@@ -0,0 +1,74 @@
++#!/usr/bin/env python3
++# SPDX-License-Identifier: Apache-2.0
++"""Draws FoxiROM's default wallpaper as a PNG file. Usage: make-wallpaper.py <output>"""
++import struct
++import sys
++import zlib
++from math import exp, sin
++
++SIZE = 2560
++
++# Red, green, blue. White text has to be readable on all of them.
++# Each light is mixed into the background: x, y, radius, strength, color
++BACKGROUND = (208, 0, 156)
++LIGHTS = (
++    (0.30, 0.16, 0.42, 0.85, (218, 32, 184)),
++    (0.72, 0.52, 0.36, 0.80, (220, 6, 170)),
++    (0.18, 0.92, 0.50, 0.80, (180, 0, 184)),
++    (0.98, 0.98, 0.40, 0.70, (216, 16, 136)),
++)
++# A soft line from the left to the right: strength of the line, and of the glow below it
++LINE = (0.20, 0.12)
++LINE_COLOR = (255, 120, 225)
++# Dark purple over everything: strength in the middle, and how much is added towards the corners
++OVERCAST = (0.14, 0.22)
++OVERCAST_COLOR = (52, 0, 96)
++
++
++def noise(x, y):
++    """Evenly spread values from 0 to 1 without a visible pattern (interleaved gradient noise)"""
++    return 52.9829189 * ((0.06711056 * x + 0.00583715 * y) % 1) % 1
++
++
++def draw_row(y):
++    v, row = y / SIZE, bytearray([0])
++    for x in range(SIZE):
++        u = x / SIZE
++        # Bends everything a little, for soft waves
++        a = u + 0.09 * sin(5.0 * v + 1.0)
++        b = v + 0.09 * sin(4.0 * u + 0.5)
++        red, green, blue = BACKGROUND
++        for light_x, light_y, radius, strength, (r, g, l) in LIGHTS:
++            part = strength * exp(-((a - light_x) ** 2 + (b - light_y) ** 2) / (radius * radius))
++            red += (r - red) * part
++            green += (g - green) * part
++            blue += (l - blue) * part
++        # Distance to the line. Above it the light ends quickly, below it fades out slowly.
++        distance = v - (0.66 - 0.22 * u + 0.055 * sin(6.0 * u + 0.6))
++        part = LINE[0] * exp(-(distance / 0.0035) ** 2)
++        part += LINE[1] * exp(-(distance / (0.11 if distance > 0 else 0.012)) ** 2)
++        red += (LINE_COLOR[0] - red) * part
++        green += (LINE_COLOR[1] - green) * part
++        blue += (LINE_COLOR[2] - blue) * part
++        part = OVERCAST[0] + OVERCAST[1] * min(1, 2 * ((u - 0.5) ** 2 + (v - 0.5) ** 2))
++        red += (OVERCAST_COLOR[0] - red) * part
++        green += (OVERCAST_COLOR[1] - green) * part
++        blue += (OVERCAST_COLOR[2] - blue) * part
++        # Rounds up or down by chance, so that the soft colors have no visible steps
++        row += bytes((int(red + noise(x, y)), int(green + noise(x + 47, y + 17)), int(blue + noise(x + 89, y + 61))))
++    return bytes(row)
++
++
++def chunk(kind, data):
++    return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
++
++
++def main(output):
++    pixels = b"".join(draw_row(y) for y in range(SIZE))
++    with open(output, "wb") as file:
++        file.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", SIZE, SIZE, 8, 2, 0, 0, 0))
++                   + chunk(b"IDAT", zlib.compress(pixels, 9)) + chunk(b"IEND", b""))
++
++
++if __name__ == "__main__":
++    main(sys.argv[1])

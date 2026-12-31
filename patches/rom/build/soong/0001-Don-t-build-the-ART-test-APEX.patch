@@ -1,0 +1,26 @@
+Subject: [PATCH] Don't build the ART test APEX for every image
+
+com.android.art.testing and com.android.art.debug aren't installed, but were built anyway.
+---
+diff --git a/apex/builder.go b/apex/builder.go
+index 7b261d8..054ae2a 100644
+--- a/apex/builder.go
++++ b/apex/builder.go
+@@ -629,8 +629,17 @@ func (a *apexBundle) installApexSystemServerFiles(ctx android.ModuleContext) {
+ 		performInstalls = false
+ 	}
+ 
++	// The test APEX and the ART APEX which isn't selected aren't on the device. If they list the installed files
++	// of the real one, Make sees them as another owner of these files, and builds everything in them
++	// (including the ART tests) for every image.
++	ownsInstalls := performInstalls || !(a.testApex ||
++		android.InList(ctx.ModuleName(), []string{"com.android.art", "com.android.art.debug"}))
++
+ 	for _, fi := range a.filesInfo {
+ 		for _, install := range fi.systemServerDexpreoptInstalls {
++			if !ownsInstalls {
++				continue
++			}
+ 			var installedFile android.InstallPath
+ 			if performInstalls {
+ 				// android_device will create the install rule in soong-only builds.

@@ -1,0 +1,17 @@
+Subject: [PATCH] Don't load kernel modules after boot
+
+An exploit which got root could load its own code into the kernel. Can't be undone without a reboot.
+---
+diff --git a/rootdir/init.rc b/rootdir/init.rc
+index 56024b9..a70602d 100644
+--- a/rootdir/init.rc
++++ b/rootdir/init.rc
+@@ -1283,6 +1283,8 @@ on property:sys.boot_completed=1
+     # Setup per_boot directory so other .rc could start to use it on boot_completed
+     exec - system system -- /bin/rm -rf /data/per_boot
+     mkdir /data/per_boot 0710 system system encryption=Require key=per_boot_ref
++    # All kernel modules are loaded now. Refuse new ones until the next reboot, also from root.
++    write /proc/sys/kernel/modules_disabled 1
+ 
+ # system server cannot write to /proc/sys files,
+ # and chown/chmod does not work for /proc/sys/ entries.

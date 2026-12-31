@@ -1,0 +1,492 @@
+Subject: [PATCH] Find shortcuts in the app drawer
+
+The search service of the system finds them, see docs/search.md of FoxiROM. Without it only apps are found, like before.
+---
+diff --git a/quickstep/src/com/android/launcher3/search/SearchServiceClient.java b/quickstep/src/com/android/launcher3/search/SearchServiceClient.java
+new file mode 100644
+index 0000000..a1782bb
+--- /dev/null
++++ b/quickstep/src/com/android/launcher3/search/SearchServiceClient.java
+@@ -0,0 +1,103 @@
++/*
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++package com.android.launcher3.search;
++
++import static com.android.launcher3.LauncherSettings.Favorites.CONTAINER_SHORTCUTS;
++import static com.android.launcher3.util.Executors.MODEL_EXECUTOR;
++import static com.android.launcher3.util.Executors.UI_HELPER_EXECUTOR;
++
++import android.app.search.Query;
++import android.app.search.SearchContext;
++import android.app.search.SearchSession;
++import android.app.search.SearchTarget;
++import android.app.search.SearchUiManager;
++import android.content.Context;
++import android.content.pm.ShortcutInfo;
++import android.os.Bundle;
++import android.text.TextUtils;
++import android.util.Log;
++
++import androidx.annotation.NonNull;
++import androidx.annotation.Nullable;
++
++import com.android.launcher3.LauncherAppState;
++import com.android.launcher3.model.data.WorkspaceItemInfo;
++
++import java.util.ArrayList;
++import java.util.List;
++import java.util.function.Consumer;
++
++/** Asks the search service of the system, which is an app of FoxiROM. */
++public class SearchServiceClient implements ShortcutSearcher {
++    private static final String TAG = "SearchServiceClient";
++
++    /** Name of the app, set by the service. */
++    private static final String EXTRA_APP_LABEL = "foxirom_app_label";
++
++    private static final int TIMEOUT_MS = 200;
++
++    private final Context mContext;
++    private final SearchUiManager mSearchUiManager;
++    // Only used by UI_HELPER_EXECUTOR
++    @Nullable private SearchSession mSession;
++
++    public SearchServiceClient(@NonNull Context context, @NonNull SearchUiManager manager) {
++        mContext = context;
++        mSearchUiManager = manager;
++    }
++
++    @Override
++    public void search(String query, Consumer<List<WorkspaceItemInfo>> callback) {
++        UI_HELPER_EXECUTOR.execute(() -> {
++            try {
++                if (mSession == null) {
++                    mSession = mSearchUiManager.createSearchSession(new SearchContext(
++                            SearchTarget.RESULT_TYPE_SHORTCUT, TIMEOUT_MS, new Bundle()));
++                }
++                mSession.query(new Query(query, System.currentTimeMillis()), MODEL_EXECUTOR,
++                        targets -> callback.accept(getShortcuts(targets)));
++            } catch (RuntimeException e) {
++                // The search of apps still works
++                Log.w(TAG, "Can't search shortcuts", e);
++            }
++        });
++    }
++
++    @Override
++    public void destroy() {
++        UI_HELPER_EXECUTOR.execute(() -> {
++            if (mSession != null) {
++                mSession.close();
++                mSession = null;
++            }
++        });
++    }
++
++    private List<WorkspaceItemInfo> getShortcuts(List<SearchTarget> targets) {
++        final List<WorkspaceItemInfo> shortcuts = new ArrayList<>();
++        for (SearchTarget target : targets) {
++            final ShortcutInfo shortcut = target.getShortcutInfo();
++            if (shortcut == null) {
++                continue;
++            }
++            final WorkspaceItemInfo info = new WorkspaceItemInfo(shortcut, mContext);
++            LauncherAppState.getInstance(mContext).getIconCache().getShortcutIcon(info, shortcut);
++            info.container = CONTAINER_SHORTCUTS;
++            // Many apps have a "New tab" or "Search"
++            final String appLabel = target.getExtras().getString(EXTRA_APP_LABEL);
++            if (!TextUtils.isEmpty(appLabel)) {
++                info.title = getLabel(shortcut) + " \u00b7 " + appLabel;
++                info.contentDescription = info.title;
++            }
++            shortcuts.add(info);
++        }
++        return shortcuts;
++    }
++
++    private static CharSequence getLabel(ShortcutInfo shortcut) {
++        final CharSequence label = shortcut.getLongLabel();
++        return TextUtils.isEmpty(label) ? shortcut.getShortLabel() : label;
++    }
++}
+diff --git a/quickstep/src/com/android/launcher3/uioverrides/SystemApiWrapper.kt b/quickstep/src/com/android/launcher3/uioverrides/SystemApiWrapper.kt
+index edf8359..20aa363 100644
+--- a/quickstep/src/com/android/launcher3/uioverrides/SystemApiWrapper.kt
++++ b/quickstep/src/com/android/launcher3/uioverrides/SystemApiWrapper.kt
+@@ -18,6 +18,7 @@ package com.android.launcher3.uioverrides
+ import android.app.ActivityOptions
+ import android.app.PendingIntent
+ import android.app.role.RoleManager
++import android.app.search.SearchUiManager
+ import android.content.Context
+ import android.content.IIntentReceiver
+ import android.content.IIntentSender
+@@ -46,6 +47,8 @@ import com.android.launcher3.Utilities
+ import com.android.launcher3.dagger.ApplicationContext
+ import com.android.launcher3.dagger.LauncherAppSingleton
+ import com.android.launcher3.proxy.ProxyActivityStarter
++import com.android.launcher3.search.SearchServiceClient
++import com.android.launcher3.search.ShortcutSearcher
+ import com.android.launcher3.uioverrides.touchcontrollers.StatusBarTouchController
+ import com.android.launcher3.util.ApiWrapper
+ import com.android.launcher3.util.Executors
+@@ -89,6 +92,11 @@ open class SystemApiWrapper @Inject constructor(@ApplicationContext context: Con
+             )
+         else super.getAppMarketActivityIntent(packageName, user)
+ 
++    override fun createShortcutSearcher(): ShortcutSearcher? =
++        mContext.getSystemService(SearchUiManager::class.java)?.let {
++            SearchServiceClient(mContext, it)
++        }
++
+     /** Returns an intent which can be used to open Private Space Settings. */
+     override fun getPrivateSpaceSettingsIntent(): Intent? =
+         if (enablePrivateSpace())
+diff --git a/res/layout/foxirom_search_shortcut.xml b/res/layout/foxirom_search_shortcut.xml
+new file mode 100644
+index 0000000..620aefa
+--- /dev/null
++++ b/res/layout/foxirom_search_shortcut.xml
+@@ -0,0 +1,19 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++     SPDX-License-Identifier: Apache-2.0
++-->
++<com.android.launcher3.BubbleTextView xmlns:android="http://schemas.android.com/apk/res/android"
++    xmlns:launcher="http://schemas.android.com/apk/res-auto"
++    style="@style/BaseIcon.AllApps"
++    android:layout_height="@dimen/bg_popup_item_height"
++    android:background="?android:attr/selectableItemBackground"
++    android:drawablePadding="16dp"
++    android:gravity="start|center_vertical"
++    android:paddingStart="16dp"
++    android:paddingEnd="16dp"
++    android:stateListAnimator="@null"
++    android:textAlignment="viewStart"
++    android:textSize="14sp"
++    launcher:iconDisplay="shortcut_popup"
++    launcher:iconSizeOverride="@dimen/deep_shortcut_icon_size"
++    launcher:layoutHorizontal="true" />
+diff --git a/src/com/android/launcher3/allapps/search/AppAndShortcutSearchAlgorithm.java b/src/com/android/launcher3/allapps/search/AppAndShortcutSearchAlgorithm.java
+new file mode 100644
+index 0000000..c3c77ef
+--- /dev/null
++++ b/src/com/android/launcher3/allapps/search/AppAndShortcutSearchAlgorithm.java
+@@ -0,0 +1,151 @@
++/*
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++package com.android.launcher3.allapps.search;
++
++import static com.android.launcher3.allapps.BaseAllAppsAdapter.VIEW_TYPE_EMPTY_SEARCH;
++
++import android.os.Handler;
++
++import androidx.annotation.NonNull;
++import androidx.annotation.Nullable;
++
++import com.android.launcher3.allapps.BaseAllAppsAdapter.AdapterItem;
++import com.android.launcher3.model.data.WorkspaceItemInfo;
++import com.android.launcher3.search.SearchAlgorithm;
++import com.android.launcher3.search.SearchCallback;
++import com.android.launcher3.search.ShortcutSearcher;
++import com.android.launcher3.util.LooperExecutor;
++
++import java.util.ArrayList;
++import java.util.List;
++
++/**
++ * Shows shortcuts below the apps. The apps come from another algorithm, and don't wait long for the
++ * shortcuts.
++ */
++public class AppAndShortcutSearchAlgorithm implements SearchAlgorithm<AdapterItem> {
++
++    private static final long MAX_WAIT_FOR_SHORTCUTS_MS = 150;
++
++    private final SearchAlgorithm<AdapterItem> mAppSearch;
++    private final ShortcutSearcher mShortcutSearcher;
++    // Everything below is only used on its thread
++    private final Handler mHandler;
++
++    @Nullable private String mQuery;
++    @Nullable private SearchCallback<AdapterItem> mCallback;
++    @Nullable private List<AdapterItem> mApps;
++    @Nullable private List<WorkspaceItemInfo> mShortcuts;
++    private boolean mIsWaiting;
++
++    public AppAndShortcutSearchAlgorithm(@NonNull SearchAlgorithm<AdapterItem> appSearch,
++            @NonNull ShortcutSearcher shortcutSearcher, @NonNull LooperExecutor uiExecutor) {
++        mAppSearch = appSearch;
++        mShortcutSearcher = shortcutSearcher;
++        mHandler = new Handler(uiExecutor.getLooper());
++    }
++
++    @Override
++    public void doSearch(String query, SearchCallback<AdapterItem> callback) {
++        mHandler.removeCallbacksAndMessages(null);
++        if (!query.equals(mQuery)) {
++            // Otherwise only the apps changed
++            mShortcuts = null;
++        }
++        mQuery = query;
++        mCallback = callback;
++        mApps = null;
++        mIsWaiting = true;
++        mHandler.postDelayed(() -> {
++            mIsWaiting = false;
++            showResults();
++        }, MAX_WAIT_FOR_SHORTCUTS_MS);
++
++        mAppSearch.doSearch(query, new SearchCallback<>() {
++            @Override
++            public void onSearchResult(String resultQuery, ArrayList<AdapterItem> items) {
++                if (resultQuery.equals(mQuery)) {
++                    mApps = items;
++                    showResults();
++                }
++            }
++
++            @Override
++            public void clearSearchResult() {
++                callback.clearSearchResult();
++            }
++        });
++        mShortcutSearcher.search(query, shortcuts -> mHandler.post(() -> {
++            if (query.equals(mQuery)) {
++                final boolean tooLate = !mIsWaiting && mApps != null;
++                mShortcuts = shortcuts;
++                if (!tooLate || !shortcuts.isEmpty()) {
++                    showResults();
++                }
++            }
++        }));
++    }
++
++    private void showResults() {
++        if (mQuery == null || mCallback == null || mApps == null
++                || (mShortcuts == null && mIsWaiting)) {
++            return;
++        }
++        final ArrayList<AdapterItem> items = new ArrayList<>(mApps);
++        if (mShortcuts != null) {
++            // Don't wait anymore
++            mIsWaiting = false;
++            mHandler.removeCallbacksAndMessages(null);
++            if (!mShortcuts.isEmpty()) {
++                items.removeIf(item -> item.viewType == VIEW_TYPE_EMPTY_SEARCH);
++            }
++            for (WorkspaceItemInfo shortcut : mShortcuts) {
++                items.add(new ShortcutItem(shortcut));
++            }
++        }
++        mCallback.onSearchResult(mQuery, items);
++    }
++
++    @Override
++    public void cancel(boolean interruptActiveRequests) {
++        mAppSearch.cancel(interruptActiveRequests);
++        if (interruptActiveRequests) {
++            mHandler.removeCallbacksAndMessages(null);
++            mQuery = null;
++            mShortcuts = null;
++        }
++    }
++
++    @Override
++    public void destroy() {
++        cancel(true);
++        mAppSearch.destroy();
++        mShortcutSearcher.destroy();
++    }
++
++    /** A row with a shortcut, shown by {@link DefaultSearchAdapterProvider}. */
++    static class ShortcutItem extends AdapterItem {
++        final WorkspaceItemInfo shortcut;
++
++        ShortcutItem(WorkspaceItemInfo shortcut) {
++            super(DefaultSearchAdapterProvider.VIEW_TYPE_SHORTCUT);
++            this.shortcut = shortcut;
++        }
++
++        @Override
++        public boolean isSameAs(AdapterItem other) {
++            return super.isSameAs(other) && other instanceof ShortcutItem item
++                    && shortcut.user.equals(item.shortcut.user)
++                    && shortcut.getDeepShortcutId().equals(item.shortcut.getDeepShortcutId())
++                    && shortcut.getTargetPackage().equals(item.shortcut.getTargetPackage());
++        }
++
++        @Override
++        public boolean isContentSame(AdapterItem other) {
++            return other instanceof ShortcutItem item
++                    && shortcut.title.toString().contentEquals(item.shortcut.title);
++        }
++    }
++}
+diff --git a/src/com/android/launcher3/allapps/search/AppsSearchContainerLayout.java b/src/com/android/launcher3/allapps/search/AppsSearchContainerLayout.java
+index 404943d..f07e90b 100644
+--- a/src/com/android/launcher3/allapps/search/AppsSearchContainerLayout.java
++++ b/src/com/android/launcher3/allapps/search/AppsSearchContainerLayout.java
+@@ -43,7 +43,9 @@ import com.android.launcher3.allapps.AllAppsStore;
+ import com.android.launcher3.allapps.BaseAllAppsAdapter.AdapterItem;
+ import com.android.launcher3.allapps.PrivateProfileManager;
+ import com.android.launcher3.allapps.SearchUiManager;
++import com.android.launcher3.search.SearchAlgorithm;
+ import com.android.launcher3.search.SearchCallback;
++import com.android.launcher3.search.ShortcutSearcher;
+ import com.android.launcher3.util.ApiWrapper;
+ import com.android.launcher3.views.ActivityContext;
+ 
+@@ -61,6 +63,7 @@ public class AppsSearchContainerLayout extends ExtendedEditText
+     private final SpannableStringBuilder mSearchQueryBuilder;
+ 
+     private ActivityAllAppsContainerView<?> mAppsView;
++    private SearchAlgorithm<AdapterItem> mSearchAlgorithm;
+ 
+     // The amount of pixels to shift down and overlap with the rest of the content.
+     private final int mContentOverlap;
+@@ -96,6 +99,7 @@ public class AppsSearchContainerLayout extends ExtendedEditText
+     protected void onDetachedFromWindow() {
+         super.onDetachedFromWindow();
+         mAppsView.getAppsStore().removeUpdateListener(this);
++        mSearchAlgorithm.destroy();
+     }
+ 
+     @Override
+@@ -135,9 +139,15 @@ public class AppsSearchContainerLayout extends ExtendedEditText
+     @Override
+     public void initializeSearch(ActivityAllAppsContainerView<?> appsView) {
+         mAppsView = appsView;
+-        mSearchBarController.initialize(
+-                new DefaultAppSearchAlgorithm(getContext(), mLauncher.getUiExecutor(), true),
+-                this, mLauncher, this);
++        mSearchAlgorithm =
++                new DefaultAppSearchAlgorithm(getContext(), mLauncher.getUiExecutor(), true);
++        final ShortcutSearcher shortcutSearcher =
++                ApiWrapper.INSTANCE.get(getContext()).createShortcutSearcher();
++        if (shortcutSearcher != null) {
++            mSearchAlgorithm = new AppAndShortcutSearchAlgorithm(
++                    mSearchAlgorithm, shortcutSearcher, mLauncher.getUiExecutor());
++        }
++        mSearchBarController.initialize(mSearchAlgorithm, this, mLauncher, this);
+     }
+ 
+     @Override
+diff --git a/src/com/android/launcher3/allapps/search/DefaultSearchAdapterProvider.java b/src/com/android/launcher3/allapps/search/DefaultSearchAdapterProvider.java
+index 4a8c96b..f96f10c 100644
+--- a/src/com/android/launcher3/allapps/search/DefaultSearchAdapterProvider.java
++++ b/src/com/android/launcher3/allapps/search/DefaultSearchAdapterProvider.java
+@@ -20,7 +20,11 @@ import android.view.View;
+ import android.view.ViewGroup;
+ 
+ import com.android.launcher3.BubbleTextView;
++import com.android.launcher3.R;
+ import com.android.launcher3.allapps.AllAppsGridAdapter;
++import com.android.launcher3.allapps.BaseAllAppsAdapter;
++import com.android.launcher3.allapps.BaseAllAppsAdapter.AdapterItem;
++import com.android.launcher3.allapps.search.AppAndShortcutSearchAlgorithm.ShortcutItem;
+ import com.android.launcher3.model.data.ItemInfo;
+ import com.android.launcher3.views.ActivityContext;
+ 
+@@ -28,6 +32,8 @@ import com.android.launcher3.views.ActivityContext;
+  * Provides views for local search results.
+  */
+ public class DefaultSearchAdapterProvider extends SearchAdapterProvider<ActivityContext> {
++    static final int VIEW_TYPE_SHORTCUT = 1 << BaseAllAppsAdapter.NEXT_ID;
++
+     private View mHighlightedView;
+ 
+     public DefaultSearchAdapterProvider(ActivityContext launcher) {
+@@ -39,17 +45,34 @@ public class DefaultSearchAdapterProvider extends SearchAdapterProvider<Activity
+         if (position == 0) {
+             mHighlightedView = holder.itemView;
+         }
++        final AdapterItem item =
++                mLauncher.getAppsView().getSearchResultList().getAdapterItems().get(position);
++        if (item instanceof ShortcutItem shortcutItem) {
++            final BubbleTextView view = (BubbleTextView) holder.itemView;
++            view.reset();
++            view.applyFromWorkspaceItem(shortcutItem.shortcut);
++            // Also if the user hides the names of apps, because it is a list
++            view.setText(shortcutItem.shortcut.title);
++        }
+     }
+ 
+     @Override
+     public boolean isViewSupported(int viewType) {
+-        return false;
++        return viewType == VIEW_TYPE_SHORTCUT;
++    }
++
++    @Override
++    public int getItemsPerRow(int viewType, int appsPerRow) {
++        return viewType == VIEW_TYPE_SHORTCUT ? 1 : super.getItemsPerRow(viewType, appsPerRow);
+     }
+ 
+     @Override
+     public AllAppsGridAdapter.ViewHolder onCreateViewHolder(LayoutInflater layoutInflater,
+             ViewGroup parent, int viewType) {
+-        return null;
++        final View view = layoutInflater.inflate(
++                R.layout.foxirom_search_shortcut, parent, false);
++        view.setOnClickListener(mLauncher.getItemOnClickListener());
++        return new AllAppsGridAdapter.ViewHolder(view);
+     }
+ 
+     @Override
+diff --git a/src/com/android/launcher3/search/ShortcutSearcher.java b/src/com/android/launcher3/search/ShortcutSearcher.java
+new file mode 100644
+index 0000000..6107d99
+--- /dev/null
++++ b/src/com/android/launcher3/search/ShortcutSearcher.java
+@@ -0,0 +1,22 @@
++/*
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++package com.android.launcher3.search;
++
++import com.android.launcher3.model.data.WorkspaceItemInfo;
++
++import java.util.List;
++import java.util.function.Consumer;
++
++/** Searches the shortcuts of all apps. */
++public interface ShortcutSearcher {
++
++    /**
++     * Never throws. The callback is called on a background thread, or never if nobody answers.
++     */
++    void search(String query, Consumer<List<WorkspaceItemInfo>> callback);
++
++    /** Can be used again after that. */
++    void destroy();
++}
+diff --git a/src/com/android/launcher3/util/ApiWrapper.java b/src/com/android/launcher3/util/ApiWrapper.java
+index 13d13f0..0b21847 100644
+--- a/src/com/android/launcher3/util/ApiWrapper.java
++++ b/src/com/android/launcher3/util/ApiWrapper.java
+@@ -46,6 +46,7 @@ import com.android.launcher3.dagger.ApplicationContext;
+ import com.android.launcher3.dagger.LauncherAppComponent;
+ import com.android.launcher3.dagger.LauncherAppSingleton;
+ import com.android.launcher3.icons.BitmapRenderer;
++import com.android.launcher3.search.ShortcutSearcher;
+ 
+ import java.util.Collections;
+ import java.util.Map;
+@@ -120,6 +121,12 @@ public class ApiWrapper {
+                         .authority(BuildConfig.APPLICATION_ID).build());
+     }
+ 
++    /** Searches the shortcuts of all apps, null if there is no service for that. */
++    @Nullable
++    public ShortcutSearcher createShortcutSearcher() {
++        return null;
++    }
++
+     /**
+      * Returns an intent which can be used to open Private Space Settings.
+      */

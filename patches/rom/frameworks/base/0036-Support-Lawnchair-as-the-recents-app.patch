@@ -1,0 +1,407 @@
+Subject: [PATCH] Support Lawnchair as the recents app
+
+Lawnchair checks config_recentsComponentName, so only the selected app gets an overlay with its own name. Launchers which
+aren't made for this version of Android can't be selected any more.
+---
+diff --git a/core/java/com/android/internal/content/RecentsApps.java b/core/java/com/android/internal/content/RecentsApps.java
+index 2619b1377..89456923f 100644
+--- a/core/java/com/android/internal/content/RecentsApps.java
++++ b/core/java/com/android/internal/content/RecentsApps.java
+@@ -8,8 +8,11 @@ import android.Manifest;
+ import android.annotation.NonNull;
+ import android.annotation.Nullable;
+ import android.app.ActivityThread;
++import android.content.pm.ApplicationInfo;
+ import android.content.pm.PackageManager;
+ import android.content.pm.SigningDetails;
++import android.os.Build;
++import android.os.Bundle;
+ import android.os.SystemProperties;
+ import android.util.Log;
+ 
+@@ -39,15 +42,31 @@ public final class RecentsApps {
+     // Only Settings can change it
+     private static final String PROPERTY = "persist.sys.foxirom.recents_app";
+ 
++    /**
++     * Some launchers only show the recent apps if config_recentsComponentName is their own name.
++     * The overlay with this prefix and the package name changes it, but only for that app.
++     */
++    private static final String OVERLAY_PREFIX = "com.android.overlay.recents.";
++
++    // The versions of Android for which a launcher can be the recents app, both are optional
++    private static final String META_DATA_MIN_SDK = "xyz.paphonb.quickstepswitcher.minSdk";
++    private static final String META_DATA_MAX_SDK = "xyz.paphonb.quickstepswitcher.maxSdk";
++
++    private static final String PIXEL_LAUNCHER = "com.google.android.apps.nexuslauncher";
++
+     /** Package name and SHA-256 of the certificate. */
+     private static final String[][] APPS = {
+-            {"com.google.android.apps.nexuslauncher",
+-                    "a86bdb059f28f265162d64ce6c8d9772901d227e741581d1f04a5ed132a574d0"},
++            {PIXEL_LAUNCHER, "a86bdb059f28f265162d64ce6c8d9772901d227e741581d1f04a5ed132a574d0"},
++            {"app.lawnchair", "747c3645b357258b2e23e851e53c96747fe0add007e5ba2cd97e8c85572e4dc5"},
++            {"app.lawnchair.nightly",
++                    "747c3645b357258b2e23e851e53c96747fe0add007e5ba2cd97e8c85572e4dc5"},
++            {"app.lawnchair.play",
++                    "47ac92631c603513cc8d26dd9cffe0719a8b365544dccec2095824ec256120a7"},
+     };
+ 
+     /**
+-     * What they need to start as a normal launcher. They get it with the right key, even if the
+-     * user didn't choose them as the recents app.
++     * What the Pixel Launcher needs to start as a normal launcher. It gets it with the right key,
++     * even if the user didn't choose it as the recents app.
+      */
+     private static final Set<String> LAUNCHER_PERMISSIONS = Set.of(
+             // Animations when apps are opened and closed
+@@ -79,16 +98,39 @@ public final class RecentsApps {
+                 && signingDetails.hasSha256Certificate(certificate);
+     }
+ 
+-    /** Whether the user chose this app, and it has the right key. */
++    /** Whether the user chose this app, it has the right key and works with this Android. */
+     public static boolean isSelected(@NonNull AndroidPackage pkg) {
+-        return pkg.getPackageName().equals(getSelectedPackage()) && isAllowed(pkg);
++        return pkg.getPackageName().equals(getSelectedPackage()) && isAllowed(pkg)
++                && isCompatible(pkg.getTargetSdkVersion(), pkg.getMetaData());
++    }
++
++    /**
++     * Whether the app can use hidden APIs and settings. Other launchers than the Pixel Launcher
++     * work without them if they aren't the recents app.
++     */
++    public static boolean canUseHiddenApis(@NonNull AndroidPackage pkg) {
++        return isSelected(pkg) || (PIXEL_LAUNCHER.equals(pkg.getPackageName()) && isAllowed(pkg));
++    }
++
++    /** The same as {@link #canUseHiddenApis(AndroidPackage)}. */
++    public static boolean canUseHiddenApis(@NonNull PackageManager pm,
++            @NonNull String packageName) {
++        return (packageName.equals(getSelectedPackage()) && isUsable(pm, packageName))
++                || (PIXEL_LAUNCHER.equals(packageName) && isAllowed(pm, packageName));
++    }
++
++    /** The overlay which only this app gets while it is selected. It doesn't have to exist. */
++    @NonNull
++    public static String getOverlayPackage(@NonNull String packageName) {
++        return OVERLAY_PREFIX + packageName;
+     }
+ 
+     /** Whether the app gets a permission with the protection flag "recents". */
+     public static boolean shouldGrantPermission(@NonNull AndroidPackage pkg,
+             @NonNull String permissionName) {
+         return isSelected(pkg)
+-                || (LAUNCHER_PERMISSIONS.contains(permissionName) && isAllowed(pkg));
++                || (LAUNCHER_PERMISSIONS.contains(permissionName)
++                        && PIXEL_LAUNCHER.equals(pkg.getPackageName()) && isAllowed(pkg));
+     }
+ 
+     /** Whether the package is on the list and has the right key. */
+@@ -98,6 +140,30 @@ public final class RecentsApps {
+                 PackageManager.CERT_INPUT_SHA256);
+     }
+ 
++    /** Whether the package has the right key and works as the recents app of this Android. */
++    private static boolean isUsable(@NonNull PackageManager pm, @NonNull String packageName) {
++        if (!isAllowed(pm, packageName)) {
++            return false;
++        }
++        try {
++            final ApplicationInfo info = pm.getApplicationInfo(packageName,
++                    PackageManager.GET_META_DATA | PackageManager.MATCH_ANY_USER);
++            return isCompatible(info.targetSdkVersion, info.metaData);
++        } catch (PackageManager.NameNotFoundException e) {
++            return false;
++        }
++    }
++
++    /**
++     * The recents app uses many private APIs, so it has to be made for this version of Android. It
++     * can say for which versions it works, otherwise targetSdk is the newest one.
++     */
++    private static boolean isCompatible(int targetSdk, @Nullable Bundle metaData) {
++        final Bundle values = metaData != null ? metaData : Bundle.EMPTY;
++        return values.getInt(META_DATA_MIN_SDK, 0) <= Build.VERSION.SDK_INT
++                && values.getInt(META_DATA_MAX_SDK, targetSdk) >= Build.VERSION.SDK_INT;
++    }
++
+     /**
+      * Whether this process belongs to an app on the list. It doesn't check the key, so it must not
+      * allow anything which the system server refuses.
+@@ -123,7 +189,7 @@ public final class RecentsApps {
+     public static List<String> getInstalledPackages(@NonNull PackageManager pm) {
+         final List<String> packageNames = new ArrayList<>();
+         for (String[] app : APPS) {
+-            if (isAllowed(pm, app[0])) {
++            if (isUsable(pm, app[0])) {
+                 packageNames.add(app[0]);
+             }
+         }
+diff --git a/data/etc/preinstalled-packages-platform-overlays.xml b/data/etc/preinstalled-packages-platform-overlays.xml
+index ecb7e479b..492063ccd 100644
+--- a/data/etc/preinstalled-packages-platform-overlays.xml
++++ b/data/etc/preinstalled-packages-platform-overlays.xml
+@@ -62,6 +62,21 @@
+     <install-in-user-type package="com.android.internal.systemui.navbar.transparent">
+         <install-in user-type="FULL" />
+     </install-in-user-type>
++    <install-in-user-type package="com.android.overlay.recents.app.lawnchair">
++        <install-in user-type="FULL" />
++        <install-in user-type="PROFILE" />
++        <install-in user-type="SYSTEM" />
++    </install-in-user-type>
++    <install-in-user-type package="com.android.overlay.recents.app.lawnchair.nightly">
++        <install-in user-type="FULL" />
++        <install-in user-type="PROFILE" />
++        <install-in user-type="SYSTEM" />
++    </install-in-user-type>
++    <install-in-user-type package="com.android.overlay.recents.app.lawnchair.play">
++        <install-in user-type="FULL" />
++        <install-in user-type="PROFILE" />
++        <install-in user-type="SYSTEM" />
++    </install-in-user-type>
+     <install-in-user-type package="com.android.overlay.roles">
+         <install-in user-type="FULL" />
+         <install-in user-type="PROFILE" />
+diff --git a/packages/SettingsProvider/src/com/android/providers/settings/SettingsProvider.java b/packages/SettingsProvider/src/com/android/providers/settings/SettingsProvider.java
+index 670f853e0..ba7ce9823 100644
+--- a/packages/SettingsProvider/src/com/android/providers/settings/SettingsProvider.java
++++ b/packages/SettingsProvider/src/com/android/providers/settings/SettingsProvider.java
+@@ -2550,9 +2550,10 @@ public class SettingsProvider extends ContentProvider {
+         if (ai.isSystemApp() || ai.isSignedWithPlatformKey()) {
+             return;
+         }
+-        // The Pixel Launcher is a normal app here, but reads the same settings as Pounce
++        // These launchers are normal apps here, but read the same settings as Pounce
+         if ((ai.flags & ApplicationInfo.FLAG_TEST_ONLY) == 0
+-                && !RecentsApps.isAllowed(getContext().getPackageManager(), ai.packageName)) {
++                && !RecentsApps.canUseHiddenApis(
++                        getContext().getPackageManager(), ai.packageName)) {
+             // Skip checking readable annotations for test_only apps
+             checkReadableAnnotation(settingsType, settingName, ai.targetSdkVersion);
+         }
+diff --git a/packages/overlays/Android.bp b/packages/overlays/Android.bp
+index 19a02086c..a2e5ec016 100644
+--- a/packages/overlays/Android.bp
++++ b/packages/overlays/Android.bp
+@@ -32,6 +32,9 @@ phony {
+         "NavigationBarMode3ButtonOverlay",
+         "NavigationBarModeGesturalOverlay",
+         "TransparentNavigationBarOverlay",
++        "RecentsLawnchairNightlyOverlay",
++        "RecentsLawnchairOverlay",
++        "RecentsLawnchairPlayOverlay",
+         "RolesOverlay",
+         "preinstalled-packages-platform-overlays.xml",
+     ],
+diff --git a/packages/overlays/RecentsLawnchairOverlay/Android.bp b/packages/overlays/RecentsLawnchairOverlay/Android.bp
+new file mode 100644
+index 000000000..bfa5bfd4a
+--- /dev/null
++++ b/packages/overlays/RecentsLawnchairOverlay/Android.bp
+@@ -0,0 +1,31 @@
++//
++// SPDX-License-Identifier: Apache-2.0
++//
++
++package {
++    default_applicable_licenses: ["frameworks_base_license"],
++}
++
++runtime_resource_overlay {
++    name: "RecentsLawnchairOverlay",
++    certificate: "platform",
++    product_specific: true,
++    manifest: "github/AndroidManifest.xml",
++    resource_dirs: ["github/res"],
++}
++
++runtime_resource_overlay {
++    name: "RecentsLawnchairNightlyOverlay",
++    certificate: "platform",
++    product_specific: true,
++    manifest: "nightly/AndroidManifest.xml",
++    resource_dirs: ["nightly/res"],
++}
++
++runtime_resource_overlay {
++    name: "RecentsLawnchairPlayOverlay",
++    certificate: "platform",
++    product_specific: true,
++    manifest: "play/AndroidManifest.xml",
++    resource_dirs: ["play/res"],
++}
+diff --git a/packages/overlays/RecentsLawnchairOverlay/github/AndroidManifest.xml b/packages/overlays/RecentsLawnchairOverlay/github/AndroidManifest.xml
+new file mode 100644
+index 000000000..252953964
+--- /dev/null
++++ b/packages/overlays/RecentsLawnchairOverlay/github/AndroidManifest.xml
+@@ -0,0 +1,13 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++     SPDX-License-Identifier: Apache-2.0
++-->
++<!-- Always disabled, see RecentsApps.getOverlayPackage() -->
++<manifest xmlns:android="http://schemas.android.com/apk/res/android"
++        package="com.android.overlay.recents.app.lawnchair"
++        android:versionCode="1"
++        android:versionName="1.0">
++    <overlay android:targetPackage="android" />
++
++    <application android:hasCode="false" />
++</manifest>
+diff --git a/packages/overlays/RecentsLawnchairOverlay/github/res/values/config.xml b/packages/overlays/RecentsLawnchairOverlay/github/res/values/config.xml
+new file mode 100644
+index 000000000..822110a5f
+--- /dev/null
++++ b/packages/overlays/RecentsLawnchairOverlay/github/res/values/config.xml
+@@ -0,0 +1,7 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++     SPDX-License-Identifier: Apache-2.0
++-->
++<resources>
++    <string name="config_recentsComponentName" translatable="false">app.lawnchair/com.android.quickstep.RecentsActivity</string>
++</resources>
+diff --git a/packages/overlays/RecentsLawnchairOverlay/nightly/AndroidManifest.xml b/packages/overlays/RecentsLawnchairOverlay/nightly/AndroidManifest.xml
+new file mode 100644
+index 000000000..a6154842e
+--- /dev/null
++++ b/packages/overlays/RecentsLawnchairOverlay/nightly/AndroidManifest.xml
+@@ -0,0 +1,13 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++     SPDX-License-Identifier: Apache-2.0
++-->
++<!-- Always disabled, see RecentsApps.getOverlayPackage() -->
++<manifest xmlns:android="http://schemas.android.com/apk/res/android"
++        package="com.android.overlay.recents.app.lawnchair.nightly"
++        android:versionCode="1"
++        android:versionName="1.0">
++    <overlay android:targetPackage="android" />
++
++    <application android:hasCode="false" />
++</manifest>
+diff --git a/packages/overlays/RecentsLawnchairOverlay/nightly/res/values/config.xml b/packages/overlays/RecentsLawnchairOverlay/nightly/res/values/config.xml
+new file mode 100644
+index 000000000..f5f621538
+--- /dev/null
++++ b/packages/overlays/RecentsLawnchairOverlay/nightly/res/values/config.xml
+@@ -0,0 +1,7 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++     SPDX-License-Identifier: Apache-2.0
++-->
++<resources>
++    <string name="config_recentsComponentName" translatable="false">app.lawnchair.nightly/com.android.quickstep.RecentsActivity</string>
++</resources>
+diff --git a/packages/overlays/RecentsLawnchairOverlay/play/AndroidManifest.xml b/packages/overlays/RecentsLawnchairOverlay/play/AndroidManifest.xml
+new file mode 100644
+index 000000000..003336023
+--- /dev/null
++++ b/packages/overlays/RecentsLawnchairOverlay/play/AndroidManifest.xml
+@@ -0,0 +1,13 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++     SPDX-License-Identifier: Apache-2.0
++-->
++<!-- Always disabled, see RecentsApps.getOverlayPackage() -->
++<manifest xmlns:android="http://schemas.android.com/apk/res/android"
++        package="com.android.overlay.recents.app.lawnchair.play"
++        android:versionCode="1"
++        android:versionName="1.0">
++    <overlay android:targetPackage="android" />
++
++    <application android:hasCode="false" />
++</manifest>
+diff --git a/packages/overlays/RecentsLawnchairOverlay/play/res/values/config.xml b/packages/overlays/RecentsLawnchairOverlay/play/res/values/config.xml
+new file mode 100644
+index 000000000..d3c956f95
+--- /dev/null
++++ b/packages/overlays/RecentsLawnchairOverlay/play/res/values/config.xml
+@@ -0,0 +1,7 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++     SPDX-License-Identifier: Apache-2.0
++-->
++<resources>
++    <string name="config_recentsComponentName" translatable="false">app.lawnchair.play/com.android.quickstep.RecentsActivity</string>
++</resources>
+diff --git a/services/core/java/com/android/server/om/OverlayManagerService.java b/services/core/java/com/android/server/om/OverlayManagerService.java
+index 1af17a8e5..0f85f1cae 100644
+--- a/services/core/java/com/android/server/om/OverlayManagerService.java
++++ b/services/core/java/com/android/server/om/OverlayManagerService.java
+@@ -85,6 +85,7 @@ import android.util.SparseArray;
+ 
+ import com.android.internal.annotations.GuardedBy;
+ import com.android.internal.content.PackageMonitor;
++import com.android.internal.content.RecentsApps;
+ import com.android.internal.content.om.OverlayConfig;
+ import com.android.internal.util.ArrayUtils;
+ import com.android.internal.util.CollectionUtils;
+@@ -95,6 +96,7 @@ import com.android.server.SystemService;
+ import com.android.server.pm.KnownPackages;
+ import com.android.server.pm.UserManagerInternal;
+ import com.android.server.pm.UserManagerService;
++import com.android.server.pm.pkg.AndroidPackage;
+ import com.android.server.pm.pkg.PackageState;
+ 
+ import libcore.util.EmptyArray;
+@@ -1685,6 +1687,10 @@ public final class OverlayManagerService extends SystemService {
+                     final var list = new OverlayPaths.Builder(frameworkOverlays);
+                     if (!"android".equals(targetPackageName)) {
+                         list.addAll(mImpl.getEnabledOverlayPaths(targetPackageName, userId, true));
++                        final AndroidPackage pkg = pm.getPackage(targetPackageName);
++                        if (pkg != null && RecentsApps.isSelected(pkg)) {
++                            list.addAll(mImpl.getRecentsAppOverlayPaths(targetPackageName, userId));
++                        }
+                     }
+                     pendingChanges.put(targetPackageName, list.build());
+                 }
+diff --git a/services/core/java/com/android/server/om/OverlayManagerServiceImpl.java b/services/core/java/com/android/server/om/OverlayManagerServiceImpl.java
+index 486856a5a..e75fe7e47 100644
+--- a/services/core/java/com/android/server/om/OverlayManagerServiceImpl.java
++++ b/services/core/java/com/android/server/om/OverlayManagerServiceImpl.java
+@@ -49,6 +49,7 @@ import android.util.ArraySet;
+ import android.util.Pair;
+ import android.util.Slog;
+ 
++import com.android.internal.content.RecentsApps;
+ import com.android.internal.content.om.OverlayConfig;
+ import com.android.internal.util.CollectionUtils;
+ import com.android.server.pm.pkg.AndroidPackage;
+@@ -868,6 +869,20 @@ final class OverlayManagerServiceImpl {
+         return paths.build();
+     }
+ 
++    /**
++     * The overlay for "android" which only the recents app gets. It stays disabled, because all
++     * other apps and the system need to know the launcher of the ROM.
++     */
++    OverlayPaths getRecentsAppOverlayPaths(@NonNull final String packageName, final int userId) {
++        final var paths = new OverlayPaths.Builder();
++        final OverlayInfo oi = mSettings.getNullableOverlayInfo(
++                new OverlayIdentifier(RecentsApps.getOverlayPackage(packageName)), userId);
++        if (oi != null && oi.state == OverlayInfo.STATE_DISABLED) {
++            paths.addApkPath(oi.baseCodePath);
++        }
++        return paths.build();
++    }
++
+     /**
+      * Returns true if the settings/state was modified, false otherwise.
+      */
+diff --git a/services/core/java/com/android/server/pm/parsing/PackageInfoUtils.java b/services/core/java/com/android/server/pm/parsing/PackageInfoUtils.java
+index c37f6969f..693084303 100644
+--- a/services/core/java/com/android/server/pm/parsing/PackageInfoUtils.java
++++ b/services/core/java/com/android/server/pm/parsing/PackageInfoUtils.java
+@@ -573,7 +573,7 @@ public class PackageInfoUtils {
+         info.flags |= appInfoFlags(info.flags, pkgSetting);
+         info.privateFlags |= appInfoPrivateFlags(info.privateFlags, pkgSetting);
+         info.privateFlagsExt |= appInfoPrivateFlagsExt(info.privateFlagsExt, pkgSetting);
+-        if (MicrogUtils.isPlayServices(pkg) || RecentsApps.isAllowed(pkg)) {
++        if (MicrogUtils.isPlayServices(pkg) || RecentsApps.canUseHiddenApis(pkg)) {
+             // The flag alone only works for system apps, and without it the policy is reset when
+             // the app starts
+             info.setHiddenApiEnforcementPolicy(ApplicationInfo.HIDDEN_API_ENFORCEMENT_DISABLED);

@@ -1,0 +1,49 @@
+Subject: [PATCH] Remove the backuptool domain
+
+It was only used for addon.d.
+---
+diff --git a/common/private/backuptool.te b/common/private/backuptool.te
+deleted file mode 100644
+index b948b61..0000000
+--- a/common/private/backuptool.te
++++ /dev/null
+@@ -1,11 +0,0 @@
+-type backuptool, domain, coredomain;
+-
+-neverallow {
+-    domain
+-    -recovery
+-    -update_engine
+-} backuptool:process transition;
+-
+-userdebug_or_eng(`
+-    permissive backuptool;
+-')
+diff --git a/common/private/file_contexts b/common/private/file_contexts
+index d4c34e9..19526e8 100644
+--- a/common/private/file_contexts
++++ b/common/private/file_contexts
+@@ -7,11 +7,6 @@
+ # OTA packages
+ /data/lineageos_updates(/.*)?           u:object_r:ota_package_file:s0
+ 
+-# Postinstall
+-/system/bin/backuptool_ab\.functions              u:object_r:postinstall_exec:s0
+-/system/bin/backuptool_ab\.sh                     u:object_r:postinstall_exec:s0
+-/system/bin/backuptool_postinstall\.sh            u:object_r:postinstall_exec:s0
+-
+ # ADB Root
+ /(system_ext|system/system_ext)/bin/adb_root      u:object_r:adbroot_exec:s0
+ /data/adbroot(/.*)?        u:object_r:adbroot_data_file:s0
+diff --git a/common/private/update_engine.te b/common/private/update_engine.te
+index 4ae6555..26ebc33 100644
+--- a/common/private/update_engine.te
++++ b/common/private/update_engine.te
+@@ -7,7 +7,3 @@ r_dir_file(update_engine, storage_file)
+ 
+ # Allow mount and unmount of system partition
+ allow update_engine labeledfs:filesystem { mount unmount };
+-
+-# Allow transition to backuptool domain
+-allow update_engine self:process setexec;
+-domain_trans(update_engine, postinstall_exec, backuptool)

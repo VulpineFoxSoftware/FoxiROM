@@ -1,0 +1,239 @@
+Subject: [PATCH] Offer APEX updates to the Play Store
+
+Fills the list of modules, because others can't be updated. If the user allows Google signed APEXes, Play services
+also see Google's signature for the ones of the ROM. Updates are still checked with the real signatures.
+---
+diff --git a/core/java/com/android/internal/content/GoogleApexKeys.java b/core/java/com/android/internal/content/GoogleApexKeys.java
+index 6bfd5826d..c8c44eb5d 100644
+--- a/core/java/com/android/internal/content/GoogleApexKeys.java
++++ b/core/java/com/android/internal/content/GoogleApexKeys.java
+@@ -5,9 +5,11 @@
+ package com.android.internal.content;
+ 
+ import android.annotation.NonNull;
++import android.annotation.Nullable;
+ import android.content.pm.Signature;
+ import android.content.pm.SigningDetails;
+ import android.os.SystemProperties;
++import android.util.Base64;
+ import android.util.PackageUtils;
+ import android.util.Slog;
+ 
+@@ -15,6 +17,7 @@ import java.io.IOException;
+ import java.nio.file.Files;
+ import java.nio.file.Path;
+ import java.util.ArrayList;
++import java.util.Collections;
+ import java.util.List;
+ 
+ /**
+@@ -29,6 +32,9 @@ public final class GoogleApexKeys {
+     private static final String PROPERTY = "persist.sys.foxirom.allow_google_apex";
+     private static final Path KEYS = Path.of("/system_ext/etc/google-apex-keys.txt");
+ 
++    // The file is on a read-only partition
++    private static volatile List<String[]> sKeys = Collections.emptyList();
++
+     private GoogleApexKeys() {}
+ 
+     public static boolean isAllowed() {
+@@ -60,19 +66,47 @@ public final class GoogleApexKeys {
+         return false;
+     }
+ 
+-    /** APEX name, package name, SHA-256 of the public key, SHA-256 of the certificate */
++    /** The package names of all APEXes which Google updates. */
++    @NonNull
++    public static List<String> getPackageNames() {
++        final List<String> names = new ArrayList<>();
++        for (String[] key : readKeys()) {
++            names.add(key[1]);
++        }
++        return names;
++    }
++
++    /** The certificate of Google's version of an APEX, or null if the ROM doesn't know it. */
++    @Nullable
++    public static Signature getCertificate(@NonNull String packageName) {
++        for (String[] key : readKeys()) {
++            if (key.length > 4 && key[1].equals(packageName)) {
++                return new Signature(Base64.decode(key[4], Base64.DEFAULT));
++            }
++        }
++        return null;
++    }
++
++    /**
++     * APEX name, package name, SHA-256 of the public key, SHA-256 of the certificate, and the
++     * certificate in Base64
++     */
+     private static List<String[]> readKeys() {
++        if (!sKeys.isEmpty()) {
++            return sKeys;
++        }
+         final List<String[]> keys = new ArrayList<>();
+         try {
+             for (String line : Files.readAllLines(KEYS)) {
+                 final String[] fields = line.split(" ");
+-                if (fields.length == 4 && !line.startsWith("#")) {
++                if (fields.length >= 4 && !line.startsWith("#")) {
+                     keys.add(fields);
+                 }
+             }
+         } catch (IOException e) {
+             Slog.e(TAG, "Failed to read " + KEYS, e);
+         }
++        sKeys = keys;
+         return keys;
+     }
+ }
+diff --git a/services/core/java/com/android/server/SystemConfig.java b/services/core/java/com/android/server/SystemConfig.java
+index f1cb009da..247aea050 100644
+--- a/services/core/java/com/android/server/SystemConfig.java
++++ b/services/core/java/com/android/server/SystemConfig.java
+@@ -1918,7 +1918,9 @@ public class SystemConfig {
+                 mWhitelistedStagedInstallers.add(pkgname);
+             }
+             if (isModulesInstaller) {
+-                if (mModulesInstallerPackageName != null) {
++                // Magisk modules with Play services can contain the same entry as the ROM
++                if (mModulesInstallerPackageName != null
++                        && !mModulesInstallerPackageName.equals(pkgname)) {
+                     throw new IllegalStateException(
+                             "Multiple modules installers");
+                 }
+diff --git a/services/core/java/com/android/server/pm/ComputerEngine.java b/services/core/java/com/android/server/pm/ComputerEngine.java
+index d89a830ed..1d630718e 100644
+--- a/services/core/java/com/android/server/pm/ComputerEngine.java
++++ b/services/core/java/com/android/server/pm/ComputerEngine.java
+@@ -121,6 +121,7 @@ import android.util.Log;
+ import android.util.LogPrinter;
+ import android.util.LongSparseLongArray;
+ import android.util.MathUtils;
++import android.util.PackageUtils;
+ import android.util.Pair;
+ import android.util.PrintWriterPrinter;
+ import android.util.Slog;
+@@ -129,6 +130,7 @@ import android.util.Xml;
+ import android.util.proto.ProtoOutputStream;
+ 
+ import com.android.internal.annotations.VisibleForTesting;
++import com.android.internal.content.GoogleApexKeys;
+ import com.android.internal.content.MicrogUtils;
+ import com.android.internal.pm.pkg.component.ParsedActivity;
+ import com.android.internal.pm.pkg.component.ParsedInstrumentation;
+@@ -1485,6 +1487,21 @@ public class ComputerEngine implements Computer {
+         return result;
+     }
+ 
++    /**
++     * The signature which an app sees instead of the real one, or null. The Play Store only updates
++     * APEXes with Google's signature, so Play services see it if the user allows these updates.
++     * Installing an update always checks the real signature.
++     */
++    @Nullable
++    private Signature getFakeSignature(AndroidPackage p, int callingUid) {
++        if (p.isApex() && GoogleApexKeys.isAllowed()) {
++            final AndroidPackage caller = getPackage(callingUid);
++            return caller != null && MicrogUtils.isPlayServices(caller)
++                    ? GoogleApexKeys.getCertificate(p.getPackageName()) : null;
++        }
++        return MicrogUtils.getFakeSignature(p);
++    }
++
+     public final PackageInfo generatePackageInfo(PackageStateInternal ps,
+             @PackageManager.PackageInfoFlagsBits long flags, int userId) {
+         if (!mUserManager.exists(userId)) return null;
+@@ -1549,7 +1566,7 @@ public class ComputerEngine implements Computer {
+                 }
+             }
+ 
+-            Optional.ofNullable(MicrogUtils.getFakeSignature(p)).ifPresent(fakeSignature -> {
++            Optional.ofNullable(getFakeSignature(p, callingUid)).ifPresent(fakeSignature -> {
+                 packageInfo.signatures = new Signature[]{fakeSignature};
+                 try {
+                     packageInfo.signingInfo = new SigningInfo(
+@@ -4363,6 +4380,12 @@ public class ComputerEngine implements Computer {
+                 || shouldFilterApplicationIncludingUninstalled(ps, callingUid, callingUserId)) {
+             return false;
+         }
++        final Signature apexSignature = p.isApex() ? getFakeSignature(p, callingUid) : null;
++        if (apexSignature != null) {
++            final byte[] expected = apexSignature.toByteArray();
++            return Arrays.equals(certificate, type == CERT_INPUT_SHA256
++                    ? PackageUtils.computeSha256DigestBytes(expected) : expected);
++        }
+         switch (type) {
+             case CERT_INPUT_RAW_X509:
+                 return p.getSigningDetails().hasCertificate(certificate);
+diff --git a/services/core/java/com/android/server/pm/ModuleInfoProvider.java b/services/core/java/com/android/server/pm/ModuleInfoProvider.java
+index 6561d462e..5c0ae0052 100644
+--- a/services/core/java/com/android/server/pm/ModuleInfoProvider.java
++++ b/services/core/java/com/android/server/pm/ModuleInfoProvider.java
+@@ -35,6 +35,7 @@ import android.util.Slog;
+ 
+ import com.android.internal.R;
+ import com.android.internal.annotations.VisibleForTesting;
++import com.android.internal.content.GoogleApexKeys;
+ import com.android.internal.util.XmlUtils;
+ 
+ import org.xmlpull.v1.XmlPullParser;
+@@ -117,9 +118,38 @@ public class ModuleInfoProvider {
+ 
+         XmlResourceParser parser = packageResources.getXml(
+                 pi.applicationInfo.metaData.getInt(MODULE_METADATA_KEY));
++        addGoogleModules();
+         loadModuleMetadata(parser, packageResources);
+     }
+ 
++    /**
++     * Only Google's metadata package has a list of modules, the one of AOSP is empty. Modules which
++     * are not in the list can't be updated.
++     */
++    private void addGoogleModules() {
++        for (String packageName : GoogleApexKeys.getPackageNames()) {
++            final String apexModuleName =
++                    mApexManager.getApexModuleNameForPackageName(packageName);
++            if (apexModuleName != null) {
++                addModule(packageName, apexModuleName, false /* isHidden */);
++            }
++        }
++    }
++
++    private void addModule(String packageName, CharSequence name, boolean isHidden) {
++        ModuleInfo mi = new ModuleInfo();
++        mi.setHidden(isHidden);
++        mi.setPackageName(packageName);
++        mi.setName(name);
++        mi.setApexModuleName(mApexManager.getApexModuleNameForPackageName(packageName));
++
++        if (Flags.provideInfoOfApkInApex()) {
++            mi.setApkInApexPackageNames(mApexManager.getApksInApex(packageName));
++        }
++
++        mModuleInfo.put(packageName, mi);
++    }
++
+     private void loadModuleMetadata(XmlResourceParser parser, Resources packageResources) {
+         try {
+             // The format for the module metadata is straightforward :
+@@ -159,18 +189,7 @@ public class ModuleInfoProvider {
+                         "packageName");
+                 final boolean isHidden = XmlUtils.readBooleanAttribute(parser, "isHidden");
+ 
+-                ModuleInfo mi = new ModuleInfo();
+-                mi.setHidden(isHidden);
+-                mi.setPackageName(modulePackageName);
+-                mi.setName(moduleName);
+-                mi.setApexModuleName(
+-                        mApexManager.getApexModuleNameForPackageName(modulePackageName));
+-
+-                if (Flags.provideInfoOfApkInApex()) {
+-                    mi.setApkInApexPackageNames(mApexManager.getApksInApex(modulePackageName));
+-                }
+-
+-                mModuleInfo.put(modulePackageName, mi);
++                addModule(modulePackageName, moduleName, isHidden);
+             }
+         } catch (XmlPullParserException | IOException e) {
+             Slog.w(TAG, "Error parsing module metadata", e);

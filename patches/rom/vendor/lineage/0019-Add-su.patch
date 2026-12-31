@@ -1,0 +1,960 @@
+Subject: [PATCH] Add su
+
+foxirom_sud runs the commands if the user allows it, su only asks it. Replaces WITH_SU, which can't work on user builds.
+---
+diff --git a/config/common.mk b/config/common.mk
+index aa2a282..2739800 100644
+--- a/config/common.mk
++++ b/config/common.mk
+@@ -220,16 +220,13 @@ endif
+ 
+ # Root
+ PRODUCT_PACKAGES += \
+-    adb_root
+-ifneq ($(TARGET_BUILD_VARIANT),user)
+-ifeq ($(WITH_SU),true)
+-PRODUCT_PACKAGES += \
++    adb_root \
+     su
+ 
+ PRODUCT_ARTIFACT_PATH_REQUIREMENT_ALLOWED_LIST += \
++    system/etc/init/foxirom_sud.rc \
++    system/xbin/foxirom_sud \
+     system/xbin/su
+-endif
+-endif
+ 
+ # SystemUI
+ PRODUCT_DEXPREOPT_SPEED_APPS += \
+diff --git a/su/Android.bp b/su/Android.bp
+new file mode 100644
+index 0000000..d941431
+--- /dev/null
++++ b/su/Android.bp
+@@ -0,0 +1,58 @@
++//
++// SPDX-License-Identifier: Apache-2.0
++//
++
++cc_defaults {
++    name: "foxirom_su_defaults",
++    cflags: [
++        "-Wall",
++        "-Wextra",
++        "-Werror",
++        "-Wno-missing-field-initializers",
++    ],
++    install_in_xbin: true,
++}
++
++// Replaces the one of AOSP (system/extras), which can't work on user builds
++cc_binary {
++    name: "su",
++    defaults: ["foxirom_su_defaults"],
++    srcs: ["su.cpp"],
++    required: ["foxirom_sud"],
++}
++
++cc_binary {
++    name: "foxirom_sud",
++    defaults: ["foxirom_su_defaults"],
++    srcs: [
++        "foxirom_sud.cpp",
++        "permission.cpp",
++    ],
++    header_libs: ["libcutils_headers"],
++    static_libs: ["foxirom_root_aidl-ndk"],
++    shared_libs: [
++        "libbinder_ndk",
++        "liblog",
++        "libprocessgroup",
++    ],
++    init_rc: ["foxirom_sud.rc"],
++}
++
++// The other side is RootService in frameworks/base/services/core
++aidl_interface {
++    name: "foxirom_root_aidl",
++    unstable: true,
++    local_include_dir: "aidl",
++    srcs: ["aidl/org/foxirom/root/IRootService.aidl"],
++    backend: {
++        cpp: {
++            enabled: false,
++        },
++        java: {
++            platform_apis: true,
++        },
++        rust: {
++            enabled: false,
++        },
++    },
++}
+diff --git a/su/aidl/org/foxirom/root/IRootService.aidl b/su/aidl/org/foxirom/root/IRootService.aidl
+new file mode 100644
+index 0000000..bd21435
+--- /dev/null
++++ b/su/aidl/org/foxirom/root/IRootService.aidl
+@@ -0,0 +1,19 @@
++/*
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++package org.foxirom.root;
++
++/** Part of system_server, only for foxirom_sud: asks the user if an app can use root. */
++interface IRootService {
++    const int DENIED = 0;
++    const int ALLOWED = 1;
++    /** The user sees the question now, call it again a little later. */
++    const int WAITING = 2;
++
++    /** since: when su was started, in milliseconds of CLOCK_BOOTTIME. */
++    int requestRoot(int uid, long since);
++
++    /** Never asks the user. */
++    boolean isAllowed(int uid);
++}
+diff --git a/su/foxirom_sud.cpp b/su/foxirom_sud.cpp
+new file mode 100644
+index 0000000..547b219
+--- /dev/null
++++ b/su/foxirom_sud.cpp
+@@ -0,0 +1,295 @@
++/*
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++// Runs commands as root for su. adb and apps can't get root with a setuid program: Android takes the
++// capabilities away from them for good. init starts this one with all of them. Android asks the user
++// for each app, like for other permissions.
++
++#define LOG_TAG "foxirom_sud"
++
++#include <fcntl.h>
++#include <grp.h>
++#include <paths.h>
++#include <poll.h>
++#include <pwd.h>
++#include <signal.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/ioctl.h>
++#include <sys/signalfd.h>
++#include <sys/socket.h>
++#include <sys/stat.h>
++#include <sys/un.h>
++#include <sys/wait.h>
++
++#include <string>
++#include <vector>
++
++#include <log/log.h>
++#include <private/android_filesystem_config.h>
++#include <processgroup/processgroup.h>
++
++#include "permission.h"
++#include "protocol.h"
++
++namespace {
++
++// How often to look if the user has taken the permission away
++constexpr int kCheckInterval = 5000;
++
++// Receives the request with its three files. They are closed when a program is started.
++bool Receive(int client, Request* request, int (&files)[3], std::vector<std::string>* strings) {
++    alignas(cmsghdr) char control[CMSG_SPACE(sizeof(files))] = {};
++    iovec iov = {request, sizeof(*request)};
++    msghdr message = {};
++    message.msg_iov = &iov;
++    message.msg_iovlen = 1;
++    message.msg_control = control;
++    message.msg_controllen = sizeof(control);
++    ssize_t n = TEMP_FAILURE_RETRY(recvmsg(client, &message, MSG_CMSG_CLOEXEC | MSG_WAITALL));
++    if (n != sizeof(*request) || (message.msg_flags & MSG_CTRUNC)) return false;
++
++    cmsghdr* header = CMSG_FIRSTHDR(&message);
++    if (header == nullptr || header->cmsg_level != SOL_SOCKET || header->cmsg_type != SCM_RIGHTS ||
++        header->cmsg_len != CMSG_LEN(sizeof(files))) {
++        return false;
++    }
++    memcpy(files, CMSG_DATA(header), sizeof(files));
++
++    if (request->magic != kMagic || request->group_count > kMaxGroups ||
++        request->data_size == 0 || request->data_size > kMaxData) {
++        return false;
++    }
++    std::string data(request->data_size, '\0');
++    if (!ReadAll(client, data.data(), data.size()) || data.back() != '\0') return false;
++    for (size_t start = 0; start < data.size();) {
++        strings->emplace_back(data.c_str() + start);
++        start += strings->back().size() + 1;
++    }
++    return strings->size() >= 4;
++}
++
++[[noreturn]] void Fail(const char* what) {
++    dprintf(STDERR_FILENO, "su: %s: %s\n", what, strerror(errno));
++    _exit(errno == ENOENT ? 127 : 126);
++}
++
++void SetUser(const Request& request) {
++    // The same groups as adb. The kernel only lets processes in "inet" use the network.
++    static constexpr gid_t kDefaultGroups[] = {
++            AID_ADB,          AID_LOG,      AID_INPUT,      AID_INET,      AID_NET_BT,
++            AID_NET_BT_ADMIN, AID_SDCARD_R, AID_SDCARD_RW,  AID_NET_BW_STATS,
++            AID_READPROC,     AID_UHID,     AID_EXT_DATA_RW, AID_EXT_OBB_RW, AID_READTRACEFS};
++    int result = request.group_count > 0
++                         ? setgroups(request.group_count, request.groups)
++                         : setgroups(sizeof(kDefaultGroups) / sizeof(gid_t), kDefaultGroups);
++    if (result != 0) Fail("can't set the groups");
++    if (setresgid(request.gid, request.gid, request.gid) != 0) Fail("can't set the group");
++    if (setresuid(request.uid, request.uid, request.uid) != 0) Fail("can't set the user");
++}
++
++[[noreturn]] void RunCommand(const Request& request, const int (&files)[3],
++                             const std::vector<std::string>& strings) {
++    setsid();
++    for (int i = 0; i < 3; i++) {
++        if (dup2(files[i], i) == -1) _exit(126);
++    }
++    if (request.terminal) {
++        for (int i = 0; i < 3; i++) {
++            if (isatty(i) && ioctl(i, TIOCSCTTY, 0) == 0) break;
++        }
++    }
++
++    // init protects its services from the low memory killer, commands don't need that
++    int score = open("/proc/self/oom_score_adj", O_WRONLY | O_CLOEXEC);
++    if (score != -1) {
++        WriteAll(score, "0", 1);
++        close(score);
++    }
++
++    umask(022);
++    if (chdir(strings[0].c_str()) != 0 && chdir("/") != 0) Fail("can't open /");
++    SetUser(request);
++
++    // The other variables come from init, like the ones of adb
++    setenv("PATH", _PATH_DEFPATH, 1);
++    setenv("HOME", "/", 1);
++    setenv("SHELL", "/system/bin/sh", 1);
++    setenv("TERM", strings[1].c_str(), 1);
++    passwd* user = getpwuid(request.uid);
++    if (user != nullptr) {
++        setenv("USER", user->pw_name, 1);
++        setenv("LOGNAME", user->pw_name, 1);
++    } else {
++        unsetenv("USER");
++        unsetenv("LOGNAME");
++    }
++
++    std::vector<char*> args;
++    for (size_t i = 3; i < strings.size(); i++) args.push_back(const_cast<char*>(strings[i].c_str()));
++    args.push_back(nullptr);
++    // Ignored signals would stay ignored in the command, for example Ctrl+C
++    for (int i = 1; i < NSIG; i++) signal(i, SIG_DFL);
++    sigset_t none;
++    sigemptyset(&none);
++    sigprocmask(SIG_SETMASK, &none, nullptr);
++    execvp(strings[2].c_str(), args.data());
++    Fail(strings[2].c_str());
++}
++
++// Runs in its own process for each su
++void Serve(int client, uid_t uid) {
++    // SIGCHLD wakes up poll() below. A command which ends early stays a zombie until then.
++    signal(SIGCHLD, SIG_DFL);
++    sigset_t child_signal;
++    sigemptyset(&child_signal);
++    sigaddset(&child_signal, SIGCHLD);
++    sigprocmask(SIG_BLOCK, &child_signal, nullptr);
++    int child_ended = signalfd(-1, &child_signal, SFD_CLOEXEC);
++    if (child_ended == -1) return;
++
++    Request request;
++    int files[3];
++    std::vector<std::string> strings;
++    if (!Receive(client, &request, files, &strings)) {
++        ALOGE("Invalid request");
++        return;
++    }
++
++    if (!IsBooted()) {
++        ALOGI("Still starting, refused for uid %d", uid);
++        dprintf(files[STDERR_FILENO], "su: Android is still starting\n");
++        return;
++    }
++    if (!IsUnlocked(uid)) {
++        ALOGI("Not unlocked yet, refused for uid %d", uid);
++        dprintf(files[STDERR_FILENO], "su: unlock the device first\n");
++        return;
++    }
++    if (!RequestRoot(uid, client)) {
++        ALOGI("Not allowed for uid %d", uid);
++        dprintf(files[STDERR_FILENO], "su: permission denied\n");
++        return;
++    }
++
++    pid_t pid = fork();
++    if (pid == -1) {
++        ALOGE("fork failed: %s", strerror(errno));
++        return;
++    }
++    if (pid == 0) RunCommand(request, files, strings);
++    // Otherwise su would never see the end of its terminal
++    for (int file : files) close(file);
++
++    int status;
++    while (waitpid(pid, &status, WNOHANG) == 0) {
++        pollfd events[] = {{child_ended, POLLIN, 0}, {client, POLLIN, 0}};
++        int count = TEMP_FAILURE_RETRY(poll(events, 2, kCheckInterval));
++        if (count == -1) return;
++        if (events[1].revents != 0 || (count == 0 && !IsStillAllowed(uid))) {
++            // su sends nothing more, so it was closed. The command ends too, like without su.
++            kill(-pid, SIGHUP);
++            kill(-pid, SIGCONT);
++            return;
++        }
++        signalfd_siginfo info;
++        if (events[0].revents != 0) ReadAll(child_ended, &info, sizeof(info));
++    }
++    int32_t code = WIFSIGNALED(status) ? 128 + WTERMSIG(status) : WEXITSTATUS(status);
++    WriteAll(client, &code, sizeof(code));
++}
++
++int OpenSocket() {
++    int server = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
++    sockaddr_un address = {};
++    address.sun_family = AF_UNIX;
++    strcpy(address.sun_path, FOXIROM_SU_SOCKET);
++    unlink(address.sun_path);
++    // The user of each app has to get in. SELinux only lets the su program connect.
++    if (server == -1 ||
++        bind(server, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0 ||
++        chmod(address.sun_path, 0666) != 0 || listen(server, 16) != 0) {
++        return -1;
++    }
++    return server;
++}
++
++// Runs until Android shuts down. Writes a byte to ready as soon as su can connect.
++int RunDaemon(int ready) {
++    // init waits for the end of --check, and then kills its process group and its cgroup
++    setsid();
++    int result = createProcessGroup(AID_ROOT, getpid());
++    if (result != 0) {
++        ALOGE("Can't make a cgroup: %s", strerror(-result));
++        return 1;
++    }
++
++    signal(SIGPIPE, SIG_IGN);
++    signal(SIGCHLD, SIG_IGN);  // The kernel cleans up the processes of Serve()
++
++    int server = OpenSocket();
++    if (server == -1) {
++        ALOGE("Can't open the socket: %s", strerror(errno));
++        return 1;
++    }
++    WriteAll(ready, "", 1);
++    close(ready);
++
++    while (true) {
++        int client = accept4(server, nullptr, nullptr, SOCK_CLOEXEC);
++        if (client == -1) {
++            if (errno == EINTR || errno == ECONNABORTED) continue;
++            ALOGE("accept failed: %s", strerror(errno));
++            // Nobody would start it again. This can be too many open files, so it can get better.
++            sleep(1);
++            continue;
++        }
++        // From the kernel, so su can't lie about it
++        ucred who;
++        socklen_t size = sizeof(who);
++        if (getsockopt(client, SOL_SOCKET, SO_PEERCRED, &who, &size) != 0) {
++            ALOGE("Unknown client: %s", strerror(errno));
++        } else if (!IsSuProgram(client)) {
++            ALOGW("Refused for uid %d, it isn't the su program", who.uid);
++        } else if (fork() == 0) {
++            close(server);
++            ALOGI("Request by uid %d, pid %d", who.uid, who.pid);
++            Serve(client, who.uid);
++            _exit(0);
++        }
++        close(client);
++    }
++}
++
++// Starts the daemon in the background. Returns when su can connect to it.
++bool StartDaemon() {
++    int ready[2];
++    if (pipe2(ready, O_CLOEXEC) != 0) return false;
++    pid_t pid = fork();
++    if (pid == 0) {
++        close(ready[0]);
++        _exit(RunDaemon(ready[1]));
++    }
++    close(ready[1]);
++    char byte;
++    bool started = pid != -1 && ReadAll(ready[0], &byte, 1);
++    close(ready[0]);
++    return started;
++}
++
++}  // namespace
++
++// Starts the daemon if there is no other root solution. HiddenPermissions.kt in frameworks/base looks
++// for the same file, then no app gets the group for /system/xbin.
++int main(int argc, char** argv) {
++    if (argc != 2 || strcmp(argv[1], "--check") != 0) {
++        fprintf(stderr, "Only init starts this, with --check\n");
++        return 2;
++    }
++    struct stat info;
++    bool other = lstat("/system/bin/su", &info) == 0 || errno != ENOENT;
++    ALOGI("Another root solution: %s", other ? "yes" : "no");
++    return other || StartDaemon() ? 0 : 1;
++}
+diff --git a/su/foxirom_sud.rc b/su/foxirom_sud.rc
+new file mode 100644
+index 0000000..d7e27df
+--- /dev/null
++++ b/su/foxirom_sud.rc
+@@ -0,0 +1,6 @@
++on post-fs-data
++    # For the socket. Apps can't look into this folder, so they can't find out that there is one.
++    mkdir /mnt/product 0755 root root
++    # Another root solution has put its su into /system/bin by now. If there is none, this starts the
++    # daemon in the background. It isn't a service, because apps can see the names of services.
++    exec - root root -- /system/xbin/foxirom_sud --check
+diff --git a/su/permission.cpp b/su/permission.cpp
+new file mode 100644
+index 0000000..892ba7c
+--- /dev/null
++++ b/su/permission.cpp
+@@ -0,0 +1,103 @@
++/*
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++#include "permission.h"
++
++#include <errno.h>
++#include <fcntl.h>
++#include <linux/fscrypt.h>
++#include <poll.h>
++#include <string.h>
++#include <sys/ioctl.h>
++#include <sys/socket.h>
++#include <sys/system_properties.h>
++#include <time.h>
++#include <unistd.h>
++
++#include <memory>
++#include <string>
++
++#include <aidl/org/foxirom/root/IRootService.h>
++#include <android/binder_manager.h>
++#include <private/android_filesystem_config.h>
++
++using aidl::org::foxirom::root::IRootService;
++
++namespace {
++
++std::shared_ptr<IRootService> GetService() {
++    return IRootService::fromBinder(
++            ndk::SpAIBinder(AServiceManager_checkService("foxirom_root")));
++}
++
++bool IsPropertySet(const char* name, const char* expected) {
++    char value[PROP_VALUE_MAX] = {};
++    __system_property_get(name, value);
++    return strcmp(value, expected) == 0;
++}
++
++}  // namespace
++
++bool IsSuProgram(int client) {
++    // SELinux already lets nobody else connect, except for permissive domains
++    static constexpr char kDomain[] = "u:r:foxirom_su:";
++    char context[256] = {};
++    socklen_t size = sizeof(context) - 1;
++    return getsockopt(client, SOL_SOCKET, SO_PEERSEC, context, &size) == 0 &&
++           strncmp(context, kDomain, strlen(kDomain)) == 0;
++}
++
++bool IsBooted() {
++    // Without a screen lock IsUnlocked() is already true before this
++    return IsPropertySet("sys.boot_completed", "1");
++}
++
++bool IsUnlocked(uid_t uid) {
++    // The kernel knows best: this folder is encrypted with a key which it only gets at the first
++    // unlock. It is the user of the app, others can still be locked.
++    std::string folder = "/data/user/" + std::to_string(uid / AID_USER_OFFSET);
++    int fd = open(folder.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
++    if (fd == -1) return false;
++    fscrypt_get_policy_ex_arg policy = {};
++    policy.policy_size = sizeof(policy.policy);
++    fscrypt_get_key_status_arg key = {};
++    bool unlocked;
++    if (ioctl(fd, FS_IOC_GET_ENCRYPTION_POLICY_EX, &policy) == 0 &&
++        policy.policy.version == FSCRYPT_POLICY_V2) {
++        key.key_spec.type = FSCRYPT_KEY_SPEC_TYPE_IDENTIFIER;
++        memcpy(key.key_spec.u.identifier, policy.policy.v2.master_key_identifier,
++               FSCRYPT_KEY_IDENTIFIER_SIZE);
++        unlocked = ioctl(fd, FS_IOC_GET_ENCRYPTION_KEY_STATUS, &key) == 0 &&
++                   key.status == FSCRYPT_KEY_STATUS_PRESENT;
++    } else {
++        // Not encrypted, or in the old way: Android sets this at the first unlock
++        unlocked = IsPropertySet("sys.user.0.ce_available", "true");
++    }
++    close(fd);
++    return unlocked;
++}
++
++bool RequestRoot(uid_t uid, int client) {
++    if (uid == AID_ROOT) return true;
++    timespec now;
++    clock_gettime(CLOCK_BOOTTIME, &now);
++    int64_t since = now.tv_sec * 1000LL + now.tv_nsec / 1000000;
++    while (true) {
++        // Not there while Android starts
++        std::shared_ptr<IRootService> service = GetService();
++        int32_t answer = IRootService::DENIED;
++        if (service == nullptr || !service->requestRoot(uid, since, &answer).isOk()) return false;
++        if (answer != IRootService::WAITING) return answer == IRootService::ALLOWED;
++        pollfd event = {client, POLLIN, 0};
++        if (TEMP_FAILURE_RETRY(poll(&event, 1, 250)) != 0) return false;
++    }
++}
++
++bool IsStillAllowed(uid_t uid) {
++    if (uid == AID_ROOT) return true;
++    std::shared_ptr<IRootService> service = GetService();
++    bool allowed = false;
++    // Without an answer Android is restarting, then nothing has changed
++    return service == nullptr || !service->isAllowed(uid, &allowed).isOk() || allowed;
++}
+diff --git a/su/permission.h b/su/permission.h
+new file mode 100644
+index 0000000..7065984
+--- /dev/null
++++ b/su/permission.h
+@@ -0,0 +1,22 @@
++/*
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++#pragma once
++
++#include <sys/types.h>
++
++/** Whether the other side of a socket is the su program, and not something that pretends to be it. */
++bool IsSuProgram(int client);
++
++/** Whether Android has started. This is also the case if nobody has unlocked the device yet. */
++bool IsBooted();
++
++/** Whether the user of this app has unlocked the device at least once since it started. */
++bool IsUnlocked(uid_t uid);
++
++/** Asks the user if needed, which can take a while. Stops if su ends before. */
++bool RequestRoot(uid_t uid, int client);
++
++/** Whether the user still allows it. */
++bool IsStillAllowed(uid_t uid);
+diff --git a/su/protocol.h b/su/protocol.h
+new file mode 100644
+index 0000000..9a11a1e
+--- /dev/null
++++ b/su/protocol.h
+@@ -0,0 +1,53 @@
++/*
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++#pragma once
++
++#include <errno.h>
++#include <stddef.h>
++#include <stdint.h>
++#include <sys/types.h>
++#include <unistd.h>
++
++// What su sends to foxirom_sud: this header together with stdin, stdout and stderr, then data_size
++// bytes of strings which all end with \0: working directory, TERM, program, argv[0], argv[1]...
++// The answer is the exit code as an int32_t.
++
++#define FOXIROM_SU_SOCKET "/mnt/product/foxirom_su"
++
++constexpr uint32_t kMagic = 0x46585355;  // Both come from the same build, so there is no version
++constexpr uint32_t kMaxGroups = 32;
++constexpr uint32_t kMaxData = 1024 * 1024;
++
++struct Request {
++    uint32_t magic;
++    uint32_t uid;
++    uint32_t gid;
++    uint32_t group_count;  // 0 = the usual ones
++    uint32_t groups[kMaxGroups];
++    uint32_t terminal;  // 1 = one of the three files is a terminal which su made for this command
++    uint32_t data_size;
++};
++
++inline bool ReadAll(int fd, void* data, size_t size) {
++    char* p = static_cast<char*>(data);
++    while (size > 0) {
++        ssize_t n = TEMP_FAILURE_RETRY(read(fd, p, size));
++        if (n <= 0) return false;
++        p += n;
++        size -= n;
++    }
++    return true;
++}
++
++inline bool WriteAll(int fd, const void* data, size_t size) {
++    const char* p = static_cast<const char*>(data);
++    while (size > 0) {
++        ssize_t n = TEMP_FAILURE_RETRY(write(fd, p, size));
++        if (n <= 0) return false;
++        p += n;
++        size -= n;
++    }
++    return true;
++}
+diff --git a/su/su.cpp b/su/su.cpp
+new file mode 100644
+index 0000000..8b7c0c1
+--- /dev/null
++++ b/su/su.cpp
+@@ -0,0 +1,328 @@
++/*
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++// Asks foxirom_sud to run a command as root. This program has no special rights itself.
++
++#include <fcntl.h>
++#include <grp.h>
++#include <limits.h>
++#include <poll.h>
++#include <pwd.h>
++#include <signal.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/ioctl.h>
++#include <sys/socket.h>
++#include <sys/un.h>
++#include <termios.h>
++
++#include <string>
++#include <vector>
++
++#include "protocol.h"
++
++namespace {
++
++constexpr char kUsage[] =
++        "usage: su [-l] [-s SHELL] [-c COMMAND...]\n"
++        "       su [-l] [-s SHELL] USER[,GROUP...] [COMMAND...]\n"
++        "\n"
++        "Runs a command, or a shell, as USER (default: root). USER and GROUP are names or numbers.\n"
++        "\n"
++        "-c  Give everything after it to the shell as one command\n"
++        "-l  Login shell\n"
++        "-s  Shell to use (default: /system/bin/sh)\n";
++
++termios g_terminal_settings;
++bool g_restore_terminal = false;
++volatile sig_atomic_t g_size_changed = 0;
++
++[[noreturn]] void Die(const std::string& message) {
++    fprintf(stderr, "su: %s\n", message.c_str());
++    exit(1);
++}
++
++void RestoreTerminal() {
++    if (g_restore_terminal) tcsetattr(STDIN_FILENO, TCSAFLUSH, &g_terminal_settings);
++}
++
++uint32_t ParseNumber(const std::string& name) {
++    char* end;
++    errno = 0;
++    unsigned long id = strtoul(name.c_str(), &end, 10);
++    // -1 means "don't change it" for the kernel
++    if (name.empty() || name[0] < '0' || name[0] > '9' || *end != '\0' || errno != 0 ||
++        id >= UINT32_MAX) {
++        Die("unknown user or group " + name);
++    }
++    return id;
++}
++
++void ParseUser(const std::string& text, Request* request) {
++    size_t start = 0;
++    for (int i = 0; start <= text.size(); i++) {
++        size_t end = text.find(',', start);
++        if (end == std::string::npos) end = text.size();
++        std::string name = text.substr(start, end - start);
++        start = end + 1;
++        if (i == 0) {
++            passwd* user = getpwnam(name.c_str());
++            request->uid = user != nullptr ? user->pw_uid : ParseNumber(name);
++            request->gid = user != nullptr ? user->pw_gid : request->uid;
++            continue;
++        }
++        struct group* group = getgrnam(name.c_str());
++        uint32_t gid = group != nullptr ? group->gr_gid : ParseNumber(name);
++        if (i == 1) {
++            request->gid = gid;
++        } else if (request->group_count == kMaxGroups) {
++            Die("too many groups");
++        } else {
++            request->groups[request->group_count++] = gid;
++        }
++    }
++}
++
++// Fills the request, and returns the program with its arguments. It understands the ways of AOSP
++// (su root id) and of the root apps (su -c id).
++std::vector<std::string> ParseArguments(int argc, char** argv, Request* request) {
++    std::string shell = "/system/bin/sh";
++    bool login = false;
++    bool has_user = false;
++    int i = 1;
++    for (; i < argc; i++) {
++        std::string arg = argv[i];
++        if (arg == "-c" || arg == "--command") {
++            if (++i == argc) Die("-c needs a command");
++            std::string command = argv[i++];
++            for (; i < argc; i++) command.append(" ").append(argv[i]);
++            return {shell, login ? "-sh" : "sh", "-c", command};
++        } else if (arg == "-s" || arg == "--shell") {
++            if (++i == argc) Die("-s needs a shell");
++            shell = argv[i];
++        } else if (arg == "-" || arg == "-l" || arg == "--login") {
++            login = true;
++        } else if (arg == "-h" || arg == "--help") {
++            fputs(kUsage, stdout);
++            exit(0);
++        } else if (arg == "-v" || arg == "--version") {
++            puts("FoxiROM");
++            exit(0);
++        } else if (arg == "-m" || arg == "-M" || arg == "-mm" || arg == "-p" ||
++                   arg == "--mount-master" || arg == "--preserve-environment") {
++            // Other su programs have these. There is only one view of the files here.
++        } else if (arg[0] == '-') {
++            fputs(kUsage, stderr);
++            exit(2);
++        } else if (!has_user) {
++            ParseUser(arg, request);
++            has_user = true;
++        } else {
++            break;
++        }
++    }
++    if (i == argc) return {shell, login ? "-sh" : "sh"};
++    std::vector<std::string> command = {argv[i]};
++    for (; i < argc; i++) command.push_back(argv[i]);
++    return command;
++}
++
++int Connect() {
++    int server = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
++    if (server == -1) Die(std::string("no socket: ") + strerror(errno));
++    sockaddr_un address = {};
++    address.sun_family = AF_UNIX;
++    strcpy(address.sun_path, FOXIROM_SU_SOCKET);
++    if (connect(server, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0) {
++        if (errno == ENOENT || errno == ECONNREFUSED) {
++            Die("not available, there is another root solution or Android is still starting");
++        }
++        Die(std::string("not allowed: ") + strerror(errno));
++    }
++    return server;
++}
++
++// Makes the terminal for the command. Returns our side of it.
++int OpenTerminal(int* other_side) {
++    int terminal = posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC);
++    char name[64];
++    if (terminal == -1 || grantpt(terminal) != 0 || unlockpt(terminal) != 0 ||
++        ptsname_r(terminal, name, sizeof(name)) != 0) {
++        Die(std::string("can't make a terminal: ") + strerror(errno));
++    }
++    *other_side = open(name, O_RDWR | O_NOCTTY | O_CLOEXEC);
++    if (*other_side == -1) Die(std::string("can't open the terminal: ") + strerror(errno));
++    return terminal;
++}
++
++void Send(int server, Request* request, const int (&files)[3],
++          const std::vector<std::string>& command) {
++    char directory[PATH_MAX];
++    if (getcwd(directory, sizeof(directory)) == nullptr) strcpy(directory, "/");
++    const char* terminal_type = getenv("TERM");
++    std::string data;
++    data.append(directory).push_back('\0');
++    data.append(terminal_type != nullptr ? terminal_type : "dumb").push_back('\0');
++    for (const std::string& part : command) data.append(part).push_back('\0');
++    if (data.size() > kMaxData) Die("the command is too long");
++    request->data_size = data.size();
++
++    alignas(cmsghdr) char control[CMSG_SPACE(sizeof(files))] = {};
++    iovec iov = {request, sizeof(*request)};
++    msghdr message = {};
++    message.msg_iov = &iov;
++    message.msg_iovlen = 1;
++    message.msg_control = control;
++    message.msg_controllen = sizeof(control);
++    cmsghdr* header = CMSG_FIRSTHDR(&message);
++    header->cmsg_level = SOL_SOCKET;
++    header->cmsg_type = SCM_RIGHTS;
++    header->cmsg_len = CMSG_LEN(sizeof(files));
++    memcpy(CMSG_DATA(header), files, sizeof(files));
++    if (TEMP_FAILURE_RETRY(sendmsg(server, &message, MSG_NOSIGNAL)) != sizeof(*request) ||
++        !WriteAll(server, data.data(), data.size())) {
++        Die("not allowed");
++    }
++}
++
++void CopySize(int from, int terminal) {
++    winsize size;
++    if (ioctl(from, TIOCGWINSZ, &size) == 0) ioctl(terminal, TIOCSWINSZ, &size);
++}
++
++// Copies between the real terminal and the one of the command, until the command ends
++void CopyTerminal(int server, int terminal, int size_from, int output, bool has_input) {
++    fcntl(terminal, F_SETFL, fcntl(terminal, F_GETFL) | O_NONBLOCK);
++
++    // SIGWINCH only arrives inside of ppoll(), so none gets lost
++    struct sigaction action = {};
++    action.sa_handler = [](int) { g_size_changed = 1; };
++    sigaction(SIGWINCH, &action, nullptr);
++    sigset_t resize, normal;
++    sigemptyset(&resize);
++    sigaddset(&resize, SIGWINCH);
++    sigprocmask(SIG_BLOCK, &resize, &normal);
++
++    std::string pending;  // Typed, but the command hasn't read enough yet
++    bool ended = false;
++    char buffer[4096];
++    while (true) {
++        pollfd events[] = {
++                {terminal, static_cast<short>(pending.empty() ? POLLIN : POLLIN | POLLOUT), 0},
++                {ended ? -1 : server, POLLIN, 0},
++                {has_input && !ended && pending.empty() ? STDIN_FILENO : -1, POLLIN, 0}};
++        // The last output can come a little after the exit code. Something which still runs in the
++        // background keeps the terminal open, so don't wait for its end.
++        timespec wait = {0, 100 * 1000 * 1000};
++        int count = ppoll(events, 3, ended ? &wait : nullptr, &normal);
++        if (g_size_changed) {
++            g_size_changed = 0;
++            CopySize(size_from, terminal);
++        }
++        if (count == -1 && errno == EINTR) continue;
++        if (count <= 0) return;
++
++        if (events[0].revents & (POLLIN | POLLHUP | POLLERR)) {
++            ssize_t n = read(terminal, buffer, sizeof(buffer));
++            if (n > 0) {
++                if (!WriteAll(output, buffer, n)) return;
++            } else if (n == 0 || (errno != EAGAIN && errno != EINTR)) {
++                return;  // Nobody has the terminal open anymore
++            }
++        }
++        if (events[0].revents & POLLOUT) {
++            ssize_t n = write(terminal, pending.data(), pending.size());
++            if (n > 0) pending.erase(0, n);
++        }
++        if (events[1].revents != 0) ended = true;
++        if (events[2].revents != 0) {
++            ssize_t n = read(STDIN_FILENO, buffer, sizeof(buffer));
++            if (n > 0) {
++                pending.assign(buffer, n);
++            } else if (n == 0 || errno != EINTR) {
++                return;  // The real terminal was closed
++            }
++        }
++    }
++}
++
++void PrepareTerminal(int terminal, int other_side, int size_from, bool has_input) {
++    CopySize(size_from, terminal);
++    termios settings;
++    if (tcgetattr(size_from, &settings) != 0) return;
++    if (!has_input) {
++        // Only for output. The real terminal already turns \n into \r\n.
++        settings.c_oflag &= ~OPOST;
++        tcsetattr(other_side, TCSANOW, &settings);
++        return;
++    }
++    tcsetattr(other_side, TCSANOW, &settings);
++
++    // The terminal of the command handles all keys, like Ctrl+C
++    g_terminal_settings = settings;
++    g_restore_terminal = true;
++    atexit(RestoreTerminal);
++    struct sigaction action = {};
++    action.sa_handler = [](int signal) {
++        RestoreTerminal();
++        _exit(128 + signal);
++    };
++    for (int signal : {SIGHUP, SIGINT, SIGQUIT, SIGTERM}) sigaction(signal, &action, nullptr);
++    cfmakeraw(&settings);
++    tcsetattr(STDIN_FILENO, TCSAFLUSH, &settings);
++}
++
++}  // namespace
++
++int main(int argc, char** argv) {
++    // Closed files would get the numbers of the ones which are opened below
++    int null;
++    while ((null = open("/dev/null", O_RDWR)) <= STDERR_FILENO) {
++        if (null == -1) return 1;
++    }
++    close(null);
++    signal(SIGPIPE, SIG_IGN);
++
++    Request request = {};
++    request.magic = kMagic;
++    std::vector<std::string> command = ParseArguments(argc, argv, &request);
++    int server = Connect();
++
++    // The command runs in another session, and can't control our terminal. So it gets an own one.
++    int files[3] = {STDIN_FILENO, STDOUT_FILENO, STDERR_FILENO};
++    int real_terminal = -1;
++    int output = -1;
++    for (int file : {STDERR_FILENO, STDOUT_FILENO}) {
++        if (isatty(file)) real_terminal = output = file;
++    }
++    bool has_input = isatty(STDIN_FILENO);
++    if (has_input) real_terminal = STDIN_FILENO;
++    if (output == -1) output = STDIN_FILENO;
++
++    int terminal = -1;
++    if (real_terminal != -1) {
++        int other_side;
++        terminal = OpenTerminal(&other_side);
++        for (int& file : files) {
++            if (isatty(file)) file = other_side;
++        }
++        PrepareTerminal(terminal, other_side, real_terminal, has_input);
++        request.terminal = 1;
++        Send(server, &request, files, command);
++        close(other_side);
++        CopyTerminal(server, terminal, real_terminal, output, has_input);
++    } else {
++        Send(server, &request, files, command);
++    }
++
++    int32_t code;
++    if (!ReadAll(server, &code, sizeof(code))) {
++        // The daemon has already said why
++        RestoreTerminal();
++        g_restore_terminal = false;
++        return 1;
++    }
++    return code;
++}

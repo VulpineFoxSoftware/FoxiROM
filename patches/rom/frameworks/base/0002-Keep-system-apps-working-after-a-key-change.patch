@@ -1,0 +1,50 @@
+Subject: [PATCH] Keep system apps working after a key change
+
+After a ROM update, use the system version of an app again if its update in /data isn't signed with a key which
+the system app accepts. The data stays.
+---
+diff --git a/services/core/java/com/android/server/pm/InstallPackageHelper.java b/services/core/java/com/android/server/pm/InstallPackageHelper.java
+index a1f943a10..ee640ad1c 100644
+--- a/services/core/java/com/android/server/pm/InstallPackageHelper.java
++++ b/services/core/java/com/android/server/pm/InstallPackageHelper.java
+@@ -4431,6 +4431,24 @@ final class InstallPackageHelper {
+         }
+     }
+ 
++    /**
++     * Returns whether a package on a system partition and the installed one can replace each other.
++     * Also true when a signer is unknown, so that nothing changes in that case.
++     */
++    private static boolean isSignerCompatible(@NonNull ParsedPackage systemPackage,
++            @NonNull PackageSetting installed) {
++        final ParseResult<SigningDetails> result = ParsingPackageUtils.getSigningDetails(
++                ParseTypeImpl.forDefaultParsing(), systemPackage, true /*skipVerify*/);
++        final SigningDetails installedDetails = installed.getSigningDetails();
++        if (result.isError() || !installedDetails.hasSignatures()) {
++            return true;
++        }
++        return result.getResult().checkCapability(installedDetails,
++                        SigningDetails.CertCapabilities.INSTALLED_DATA)
++                || installedDetails.checkCapability(result.getResult(),
++                        SigningDetails.CertCapabilities.ROLLBACK);
++    }
++
+     private ScanRequest prepareInitialScanRequest(@NonNull ParsedPackage parsedPackage,
+             @ParsingPackageUtils.ParseFlags int parseFlags,
+             @PackageManagerService.ScanFlags int scanFlags,
+@@ -4616,8 +4634,14 @@ final class InstallPackageHelper {
+             final boolean newSharedUserSetting = pkgAlreadyExists
+                     && (initialScanRequest.mOldSharedUserSetting
+                     != initialScanRequest.mSharedUserSetting);
++            // After a ROM update: the version on /data was made for a ROM signed with other keys, so
++            // it lost its privileges and can't be updated by this ROM.
++            final boolean updateHasOtherSigner = isUpgrade && scanSystemPartition
++                    && isSystemPkgUpdated && newPkgChangedPaths
++                    && !isSignerCompatible(parsedPackage, pkgSetting);
+             final boolean isSystemPkgBetter = scanSystemPartition && isSystemPkgUpdated
+-                    && newPkgChangedPaths && (newPkgVersionGreater || newSharedUserSetting);
++                    && newPkgChangedPaths && (newPkgVersionGreater || newSharedUserSetting
++                    || updateHasOtherSigner);
+             if (isSystemPkgBetter) {
+                 // The version of the application on /system is greater than the version on
+                 // /data. Switch back to the application on /system.

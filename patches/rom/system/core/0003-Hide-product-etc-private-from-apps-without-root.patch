@@ -1,0 +1,17 @@
+Subject: [PATCH] Hide /product/etc/private from apps without root
+
+Like /system/xbin. The owner is the system, because it reads the files in there.
+---
+diff --git a/libcutils/fs_config.cpp b/libcutils/fs_config.cpp
+index 7d74605..903d187 100644
+--- a/libcutils/fs_config.cpp
++++ b/libcutils/fs_config.cpp
+@@ -72,6 +72,8 @@ static const struct fs_path_config android_dirs[] = {
+     { 00771, AID_SYSTEM,       AID_SYSTEM,       0, "data" },
+     { 00755, AID_ROOT,         AID_SYSTEM,       0, "mnt" },
+     { 00751, AID_ROOT,         AID_SHELL,        0, "product/bin" },
++    // Like system/xbin below, but the owner is the system, which reads these files
++    { 00750, AID_SYSTEM,       AID_FOXIROM_ROOT, 0, "product/etc/private" },
+     { 00777, AID_ROOT,         AID_ROOT,         0, "sdcard" },
+     { 00751, AID_ROOT,         AID_SDCARD_R,     0, "storage" },
+     { 00751, AID_ROOT,         AID_SHELL,        0, "system/bin" },

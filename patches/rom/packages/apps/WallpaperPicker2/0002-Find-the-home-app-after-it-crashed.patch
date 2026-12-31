@@ -1,0 +1,43 @@
+Subject: [PATCH] Find the home app after it crashed
+
+When an installed home app crashes, Android forgets that it should always be used, and asks the next time. Until then the
+previews, the grid and the icon styles were missing, as if the home app didn't support them. It's still the home app in
+the settings, so ask for that one.
+---
+diff --git a/src/com/android/wallpaper/util/PreviewUtils.kt b/src/com/android/wallpaper/util/PreviewUtils.kt
+index 143c0eb..0a43c86 100644
+--- a/src/com/android/wallpaper/util/PreviewUtils.kt
++++ b/src/com/android/wallpaper/util/PreviewUtils.kt
+@@ -17,9 +17,9 @@ package com.android.wallpaper.util
+ 
+ import android.content.ContentResolver
+ import android.content.Context
+-import android.content.Intent
+ import android.content.pm.PackageManager
+ import android.content.pm.ProviderInfo
++import android.content.pm.ResolveInfo
+ import android.net.Uri
+ import android.os.Bundle
+ import android.os.Handler
+@@ -126,15 +126,14 @@ class PreviewUtils(
+         private val EXECUTOR_SERVICE = Executors.newSingleThreadExecutor()
+ 
+         private fun homeAuthority(context: Context, authorityMetadataKey: String): String? {
+-            val homeIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+-            val info =
+-                context.packageManager.resolveActivity(
+-                    homeIntent,
+-                    PackageManager.MATCH_DEFAULT_ONLY or PackageManager.GET_META_DATA,
+-                )
++            // Not resolveActivity: when an installed home app crashes, Android asks which one to use
++            // the next time, and until then the result is that dialog instead of the home app.
++            val homeActivities = mutableListOf<ResolveInfo>()
++            val home = context.packageManager.getHomeActivities(homeActivities)
++            val info = homeActivities.find { it.activityInfo.componentName == home }
+             val providerAuthority = info?.activityInfo?.metaData?.getString(authorityMetadataKey)
+             if (providerAuthority == null) {
+-                Log.i(TAG, "Couldn't resolve $authorityMetadataKey from $homeIntent")
++                Log.i(TAG, "Couldn't resolve $authorityMetadataKey from $home")
+             }
+             return providerAuthority
+         }

@@ -1,0 +1,853 @@
+Subject: [PATCH] Support icon packs
+
+The setting is in the home settings. Needs the patch 0003 of frameworks/libs/systemui.
+---
+diff --git a/res/values/foxi_strings.xml b/res/values/foxi_strings.xml
+new file mode 100644
+index 0000000..3da3f37
+--- /dev/null
++++ b/res/values/foxi_strings.xml
+@@ -0,0 +1,9 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++     SPDX-License-Identifier: Apache-2.0
++-->
++<resources>
++    <string name="foxirom_icon_pack">Icon pack</string>
++    <string name="foxirom_icon_pack_default">System icons</string>
++    <string name="foxirom_icon_pack_none">No supported icon packs</string>
++</resources>
+diff --git a/res/xml/launcher_preferences.xml b/res/xml/launcher_preferences.xml
+index 3ef7795..015efe7 100644
+--- a/res/xml/launcher_preferences.xml
++++ b/res/xml/launcher_preferences.xml
+@@ -66,6 +66,11 @@
+         android:defaultValue="false"
+         android:persistent="true" />
+ 
++    <com.android.launcher3.settings.IconPackPreference
++        android:key="foxirom_icon_pack"
++        android:title="@string/foxirom_icon_pack"
++        android:persistent="false" />
++
+     <SwitchPreferenceCompat
+         android:key="pref_allapps_themed_icons"
+         android:title="@string/pref_themed_icons_title"
+diff --git a/src/com/android/launcher3/graphics/GridCustomizationsProxy.java b/src/com/android/launcher3/graphics/GridCustomizationsProxy.java
+index 1967cbc..4fa61e3 100644
+--- a/src/com/android/launcher3/graphics/GridCustomizationsProxy.java
++++ b/src/com/android/launcher3/graphics/GridCustomizationsProxy.java
+@@ -16,6 +16,7 @@
+ package com.android.launcher3.graphics;
+ 
+ import static com.android.launcher3.BuildConfig.IS_DEBUG_DEVICE;
++import static com.android.launcher3.graphics.ThemeManager.PREF_ICON_PACK;
+ import static com.android.launcher3.graphics.ThemeManager.PREF_ICON_SHAPE;
+ import static com.android.launcher3.graphics.theme.ThemePreference.MONO_THEME_VALUE;
+ import static com.android.launcher3.preview.PreviewSurfaceRenderer.KEY_BITMAP_GENERATION_DELAY_MS;
+@@ -31,6 +32,7 @@ import static java.util.concurrent.TimeUnit.MILLISECONDS;
+ 
+ import android.content.ContentValues;
+ import android.content.Context;
++import android.content.pm.ApplicationInfo;
+ import android.database.Cursor;
+ import android.database.MatrixCursor;
+ import android.graphics.Bitmap;
+@@ -54,6 +56,7 @@ import com.android.launcher3.dagger.ApplicationContext;
+ import com.android.launcher3.dagger.LauncherAppSingleton;
+ import com.android.launcher3.deviceprofile.parser.GridOption;
+ import com.android.launcher3.graphics.theme.ThemePreference;
++import com.android.launcher3.icons.IconPack;
+ import com.android.launcher3.preview.PreviewLifecycleObserver;
+ import com.android.launcher3.preview.PreviewSurfaceRenderer;
+ import com.android.launcher3.shapes.IconShapeModel;
+@@ -91,6 +94,13 @@ import javax.inject.Inject;
+  *                         looks like /preview/[grid-name]/[preview index starting with 0]
+  *          is_default: true if this grid option is currently set to the system
+  *
++ *      /icon_pack: List of the installed icon packs, where each has following fields
++ *          icon_pack: package name of the icon pack
++ *          icon_pack_title: name of the icon pack
++ *          is_default: 1 if this icon pack is currently used, otherwise 0
++ *      Call update to use another one, with the value
++ *          icon_pack: package name of the icon pack, or empty for none
++ *
+  *     /get_preview: Open a file stream for the grid preview
+  *
+  *     /default_grid: Call update to set the current shape and grid, with values
+@@ -131,6 +141,10 @@ public class GridCustomizationsProxy implements ProxyProvider {
+     private static final String SET_ICON_THEMED = "/set_icon_themed";
+     public static final String ICON_THEMED = "/icon_themed";
+ 
++    private static final String ICON_PACK = "/icon_pack";
++    private static final String KEY_ICON_PACK = "icon_pack";
++    private static final String KEY_ICON_PACK_TITLE = "icon_pack_title";
++
+     private static final String GET_WORKSPACE_ITEMS_LABEL_HIDDEN =
+             "/get_workspace_items_label_hidden";
+     private static final String SET_WORKSPACE_ITEMS_LABEL_HIDDEN =
+@@ -254,6 +268,19 @@ public class GridCustomizationsProxy implements ProxyProvider {
+                 Log.d(TAG, "query: path=" + path + ", isMonoThemeEnabled=" + monoThemeEnabled);
+                 return cursor;
+             }
++            case ICON_PACK: {
++                MatrixCursor cursor = new MatrixCursor(new String[]{
++                        KEY_ICON_PACK, KEY_ICON_PACK_TITLE, KEY_IS_DEFAULT});
++                String currentPack = mPrefs.get(PREF_ICON_PACK);
++                for (ApplicationInfo pack : IconPack.Companion.getInstalled(mContext)) {
++                    cursor.newRow()
++                            .add(KEY_ICON_PACK, pack.packageName)
++                            .add(KEY_ICON_PACK_TITLE,
++                                    pack.loadLabel(mContext.getPackageManager()).toString())
++                            .add(KEY_IS_DEFAULT, pack.packageName.equals(currentPack) ? 1 : 0);
++                }
++                return cursor;
++            }
+             case GET_WORKSPACE_ITEMS_LABEL_HIDDEN:
+             case WORKSPACE_ITEMS_LABEL_HIDDEN:
+                 if (!com.android.systemui.shared.Flags.workspaceItemsLabelHidden()) {
+@@ -318,6 +345,10 @@ public class GridCustomizationsProxy implements ProxyProvider {
+                 mPrefs.put(PREF_ICON_SHAPE,
+                         requireNonNullElse(values.getAsString(KEY_SHAPE_KEY), ""));
+                 return UPDATE_SETTING_SUCCESS;
++            case ICON_PACK:
++                mPrefs.put(PREF_ICON_PACK,
++                        requireNonNullElse(values.getAsString(KEY_ICON_PACK), ""));
++                return UPDATE_SETTING_SUCCESS;
+             case ICON_THEMED:
+             case SET_ICON_THEMED: {
+                 if (values.getAsBoolean(BOOLEAN_VALUE)) {
+diff --git a/src/com/android/launcher3/graphics/IconLoader.kt b/src/com/android/launcher3/graphics/IconLoader.kt
+index b6e42d3..ef95505 100644
+--- a/src/com/android/launcher3/graphics/IconLoader.kt
++++ b/src/com/android/launcher3/graphics/IconLoader.kt
+@@ -35,6 +35,7 @@ import com.android.launcher3.icons.CacheableShortcutInfo.Companion.getIcon
+ import com.android.launcher3.icons.IconCache
+ import com.android.launcher3.icons.LauncherIconProvider
+ import com.android.launcher3.icons.LauncherIcons
++import com.android.launcher3.icons.UnshapedIcon
+ import com.android.launcher3.icons.cache.CacheLookupFlag
+ import com.android.launcher3.icons.cache.CachedObjectCachingLogic.loadFullResIcon
+ import com.android.launcher3.model.data.ItemInfo
+@@ -121,7 +122,8 @@ constructor(
+             badge = icon.badge
+         }
+ 
+-        if (mainIcon == null) {
++        // The caller uses the normal icon then, the layers would have a white background
++        if (mainIcon == null || mainIcon is UnshapedIcon) {
+             return null
+         }
+         var result: AdaptiveIconDrawable =
+diff --git a/src/com/android/launcher3/graphics/ThemeManager.kt b/src/com/android/launcher3/graphics/ThemeManager.kt
+index 5ed1a63..3e8d1fb 100644
+--- a/src/com/android/launcher3/graphics/ThemeManager.kt
++++ b/src/com/android/launcher3/graphics/ThemeManager.kt
+@@ -17,6 +17,7 @@
+ package com.android.launcher3.graphics
+ 
+ import android.content.Context
++import android.content.Intent
+ import android.content.res.Resources
+ import androidx.annotation.AnyThread
+ import com.android.launcher3.LauncherPrefChangeListener
+@@ -35,6 +36,7 @@ import com.android.launcher3.graphics.theme.ThemePreference
+ import com.android.launcher3.graphics.theme.ThemePreference.Companion.MONO_THEME_VALUE
+ import com.android.launcher3.icons.DotRenderer.IconShapeInfo
+ import com.android.launcher3.icons.GraphicsUtils.generateIconShape
++import com.android.launcher3.icons.IconPack
+ import com.android.launcher3.icons.IconShape
+ import com.android.launcher3.icons.IconThemeController
+ import com.android.launcher3.shapes.IconShapeModel.Companion.DEFAULT_ICON_RADIUS
+@@ -45,6 +47,8 @@ import com.android.launcher3.util.ListenableRef
+ import com.android.launcher3.util.LooperExecutor
+ import com.android.launcher3.util.MutableListenableRef
+ import com.android.launcher3.util.SafeCloseable
++import com.android.launcher3.util.SimpleBroadcastReceiver
++import com.android.launcher3.util.SimpleBroadcastReceiver.Companion.packageFilter
+ import java.util.concurrent.CopyOnWriteArrayList
+ import javax.inject.Inject
+ import javax.inject.Named
+@@ -101,12 +105,24 @@ constructor(
+         lifecycle.addCloseable(overlayChangeHandler.addCallback { verifyIconState() })
+ 
+         val prefListener = LauncherPrefChangeListener {
+-            if (it == PREF_ICON_SHAPE.sharedPrefKey) verifyIconState()
++            if (it == PREF_ICON_SHAPE.sharedPrefKey || it == PREF_ICON_PACK.sharedPrefKey) {
++                verifyIconState()
++            }
+         }
+-        prefs.addListener(prefListener, PREF_ICON_SHAPE)
++        prefs.addListener(prefListener, PREF_ICON_SHAPE, PREF_ICON_PACK)
++
++        // The icon pack can be updated, uninstalled or installed again
++        val packageReceiver =
++            SimpleBroadcastReceiver(context, mainExecutor) {
++                if (it.data?.schemeSpecificPart == prefs.get(PREF_ICON_PACK)) verifyIconState()
++            }
++        packageReceiver.register(
++            packageFilter(null, Intent.ACTION_PACKAGE_ADDED, Intent.ACTION_PACKAGE_FULLY_REMOVED)
++        )
++        lifecycle.addCloseable(packageReceiver)
+         lifecycle.addCloseable(themePreference.forEach(mainExecutor) { verifyIconState() })
+         lifecycle.addCloseable {
+-            prefs.removeListener(prefListener, PREF_ICON_SHAPE)
++            prefs.removeListener(prefListener, PREF_ICON_SHAPE, PREF_ICON_PACK)
+             iconState.closeController()
+         }
+     }
+@@ -116,7 +132,9 @@ constructor(
+         val oldState = iconState
+         if (newState == oldState) return
+         val hasThemedChanged =
+-            newState.themeCode != oldState.themeCode || newState.isCircle != oldState.isCircle
++            newState.themeCode != oldState.themeCode ||
++                newState.isCircle != oldState.isCircle ||
++                newState.iconPack != oldState.iconPack
+         iconState = newState
+         if (hasThemedChanged) {
+             // trigger listeners only for theme change, not shape change
+@@ -192,6 +210,14 @@ constructor(
+                 themeKey?.run { iconThemeFactories[factoryId]?.createController(themeId) }
+             }
+ 
++        // Keep the old one if it is the same, because it has already read its list of icons
++        val iconPack =
++            prefs
++                .get(PREF_ICON_PACK)
++                .takeIf { it.isNotEmpty() }
++                ?.let { IconPack.get(context, it) }
++                ?.let { pack -> oldState?.iconPack?.takeIf { it.id == pack.id } ?: pack }
++
+         return IconState(
+             iconMask = iconMask,
+             folderRadius = folderRadius,
+@@ -201,6 +227,7 @@ constructor(
+             shapeRadius = shapeModel?.shapeRadius ?: DEFAULT_ICON_RADIUS,
+             themeCode = themeCode,
+             fileShape = fileShape,
++            iconPack = iconPack,
+         )
+     }
+ 
+@@ -215,6 +242,7 @@ constructor(
+         val folderShape: ShapeDelegate,
+         val shapeRadius: Float,
+         val fileShape: ShapeDelegate,
++        val iconPack: IconPack?,
+     ) {
+         val iconShapeInfo = IconShapeInfo.fromPath(iconShape.getPath(), DEFAULT_PATH_SIZE_INT)
+     }
+@@ -235,6 +263,9 @@ constructor(
+         @JvmField val INSTANCE = DaggerSingletonObject(LauncherAppComponent::getThemeManager)
+         @JvmField val PREF_ICON_SHAPE = backedUpItem("icon_shape_model", "")
+ 
++        /** The package name of the icon pack, or empty */
++        @JvmField val PREF_ICON_PACK = backedUpItem("foxirom_icon_pack", "")
++
+         @JvmField val DEFAULT_SHAPE_DELEGATE = pickBestShape(shapeStr = "")
+ 
+         private val CONFIG_ICON_MASK_RES_ID: Int =
+diff --git a/src/com/android/launcher3/icons/IconChangeTracker.kt b/src/com/android/launcher3/icons/IconChangeTracker.kt
+index 9af2032..5ff0eab 100644
+--- a/src/com/android/launcher3/icons/IconChangeTracker.kt
++++ b/src/com/android/launcher3/icons/IconChangeTracker.kt
+@@ -22,6 +22,7 @@ import android.content.Intent
+ import android.content.Intent.ACTION_DATE_CHANGED
+ import android.content.Intent.ACTION_TIMEZONE_CHANGED
+ import android.content.Intent.ACTION_TIME_CHANGED
++import android.content.pm.LauncherApps
+ import android.os.Process.myUserHandle
+ import android.os.UserHandle
+ import android.text.TextUtils
+@@ -29,6 +30,7 @@ import com.android.launcher3.concurrent.annotations.LightweightBackground
+ import com.android.launcher3.concurrent.annotations.LightweightBackgroundPriority
+ import com.android.launcher3.dagger.ApplicationContext
+ import com.android.launcher3.dagger.LauncherAppSingleton
++import com.android.launcher3.graphics.ThemeManager
+ import com.android.launcher3.pm.UserCache
+ import com.android.launcher3.util.DaggerSingletonTracker
+ import com.android.launcher3.util.LooperExecutor
+@@ -43,9 +45,10 @@ import javax.inject.Inject
+ class IconChangeTracker
+ @Inject
+ constructor(
+-    @ApplicationContext context: Context,
++    @ApplicationContext private val context: Context,
+     @LightweightBackground(LightweightBackgroundPriority.UI) executor: LooperExecutor,
+     private val userCache: UserCache,
++    private val themeManager: ThemeManager,
+     lifecycleTracker: DaggerSingletonTracker,
+ ) {
+ 
+@@ -82,9 +85,14 @@ constructor(
+     }
+ 
+     private fun dispatchCalendarIconChanged() {
+-        val packages = calendars?.getPackages() ?: return
++        val packages = calendars?.getPackages().orEmpty()
++        // Icon packs also have icons for apps which aren't installed
++        val iconPackPackages =
++            themeManager.iconState.iconPack?.calendarPackages.orEmpty() - packages
++        val launcherApps = context.getSystemService(LauncherApps::class.java)!!
+         userCache.userProfiles.forEach { user ->
+-            packages.forEach { notifyIconChanged(it, user) }
++            (packages + iconPackPackages.filter { launcherApps.isPackageEnabled(it, user) })
++                .forEach { notifyIconChanged(it, user) }
+         }
+     }
+ 
+diff --git a/src/com/android/launcher3/icons/IconPack.kt b/src/com/android/launcher3/icons/IconPack.kt
+new file mode 100644
+index 0000000..d909b8c
+--- /dev/null
++++ b/src/com/android/launcher3/icons/IconPack.kt
+@@ -0,0 +1,354 @@
++/*
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++package com.android.launcher3.icons
++
++import android.content.ComponentName
++import android.content.Context
++import android.content.Intent
++import android.content.pm.ApplicationInfo
++import android.content.pm.ComponentInfo
++import android.content.pm.PackageItemInfo
++import android.content.pm.PackageManager
++import android.content.pm.PackageManager.NameNotFoundException
++import android.content.res.Resources
++import android.graphics.Bitmap
++import android.graphics.BlendMode
++import android.graphics.Canvas
++import android.graphics.Paint
++import android.graphics.drawable.AdaptiveIconDrawable
++import android.graphics.drawable.BitmapDrawable
++import android.graphics.drawable.Drawable
++import android.net.Uri
++import android.provider.AlarmClock
++import android.provider.MediaStore
++import android.provider.Telephony
++import android.telecom.TelecomManager
++import android.util.DisplayMetrics.DENSITY_DEFAULT
++import android.util.Log
++import android.util.Xml
++import java.time.LocalDate
++import org.xmlpull.v1.XmlPullParser
++
++/**
++ * An app with icons for other apps. The format is from ADW Launcher, most launchers and icon packs
++ * use it: appfilter.xml has the name of a drawable for each app.
++ *
++ * @property id changes with every update of the icon pack
++ */
++class IconPack
++private constructor(private val context: Context, private val packageName: String, val id: String) {
++
++    private val packageManager = context.packageManager
++
++    // Reading thousands of entries takes a moment, so it waits until an icon is needed
++    private val content by lazy { Content().apply { load() } }
++
++    /** The apps which get another icon every day. */
++    val calendarPackages: Set<String> by lazy {
++        content.calendars.keys.mapTo(HashSet()) { it.packageName }
++    }
++
++    /** Names of drawables for the default apps, null if they have to be found (again). */
++    @Volatile private var defaultApps: Map<String, String>? = null
++
++    /** To be called now and then, because the user can choose other default apps. */
++    fun resetDefaultApps() {
++        defaultApps = null
++    }
++
++    /**
++     * Returns the name of the icon which the pack has for a kind of app, such as browsers, if the app
++     * is the default one. Only for apps without an own icon in the pack.
++     */
++    fun getGeneralIcon(packageName: String): String? =
++        (defaultApps ?: findDefaultApps().also { defaultApps = it })[packageName]
++
++    private fun findDefaultApps(): Map<String, String> {
++        val apps = HashMap<String, String>()
++        for ((kind, name) in content.generalIcons) {
++            val app =
++                when (kind) {
++                    ":PHONE" ->
++                        context.getSystemService(TelecomManager::class.java)?.defaultDialerPackage
++                    ":SMS" -> Telephony.Sms.getDefaultSmsPackage(context)
++                    else ->
++                        KINDS[kind]
++                            ?.let {
++                                // Not all apps with these launcher entries have the category DEFAULT
++                                val isMain = it.action == Intent.ACTION_MAIN
++                                val flags = if (isMain) 0 else PackageManager.MATCH_DEFAULT_ONLY
++                                packageManager.resolveActivity(it, flags)
++                            }
++                            ?.activityInfo
++                            ?.packageName
++                }
++            if (app != null) apps.putIfAbsent(app, name)
++        }
++        return apps
++    }
++
++    /**
++     * Returns the icon of the pack. Apps without one get the background and shape which the pack has
++     * for them, if any.
++     */
++    fun getIcon(info: PackageItemInfo, density: Int, loadOriginal: () -> Drawable): Drawable {
++        val component = (info as? ComponentInfo)?.componentName
++        val names =
++            component?.let(::getDrawableNames).orEmpty().ifEmpty {
++                // Recents can show any activity of an app, but packs only have those in the launcher
++                packageManager
++                    .getLaunchIntentForPackage(info.packageName)
++                    ?.component
++                    ?.let(::getDrawableNames)
++                    .orEmpty()
++            }
++        return names.firstNotNullOfOrNull { loadIcon(it, density) }
++            ?: getGeneralIcon(info.packageName)?.let { loadIcon(it, density) }
++            ?: addShape(loadOriginal(), info.packageName.hashCode(), density)
++    }
++
++    /** The best one is the first. */
++    private fun getDrawableNames(component: ComponentName): List<String> =
++        listOfNotNull(
++            content.calendars[component]?.let { it + LocalDate.now().dayOfMonth },
++            content.icons[component],
++        )
++
++    private fun loadIcon(name: String, density: Int): Drawable? {
++        val icon = loadDrawable(name, density) ?: return null
++        content.clocks[name]?.createIcon(icon)?.let {
++            return it
++        }
++        return if (icon is AdaptiveIconDrawable) icon else UnshapedIcon(icon)
++    }
++
++    private fun loadDrawable(name: String, density: Int): Drawable? {
++        val resources = content.resources ?: return null
++        val id =
++            listOf("drawable", "mipmap")
++                .map { resources.getIdentifier(name, it, packageName) }
++                .find { it != Resources.ID_NULL } ?: return null
++        return try {
++            resources.getDrawableForDensity(id, density, null)
++        } catch (e: Resources.NotFoundException) {
++            Log.w(TAG, "Can't load $name of $packageName", e)
++            null
++        }
++    }
++
++    private fun addShape(original: Drawable, seed: Int, density: Int): Drawable {
++        fun List<String>.pick() =
++            if (isEmpty()) null else loadDrawable(this[Math.floorMod(seed, size)], density)
++
++        val back = content.backs.pick()
++        val mask = content.masks.pick()
++        val front = content.fronts.pick()
++        // Animated clocks would lose their hands
++        if ((back == null && mask == null && front == null) || original is BitmapInfo.Extender) {
++            return original
++        }
++
++        val size = ICON_SIZE_DP * density / DENSITY_DEFAULT
++        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
++        val canvas = Canvas(bitmap)
++        val inset = (size * (1 - content.scale) / 2).toInt()
++        original.setBounds(inset, inset, size - inset, size - inset)
++        original.draw(canvas)
++        // The mask is opaque where the icon has to disappear
++        mask?.draw(canvas, size, BlendMode.DST_OUT)
++        back?.draw(canvas, size, BlendMode.DST_OVER)
++        front?.draw(canvas, size, BlendMode.SRC_OVER)
++        return UnshapedIcon(BitmapDrawable(content.resources, bitmap))
++    }
++
++    private fun Drawable.draw(canvas: Canvas, size: Int, mode: BlendMode) {
++        canvas.saveLayer(null, Paint().apply { blendMode = mode })
++        setBounds(0, 0, size, size)
++        draw(canvas)
++        canvas.restore()
++    }
++
++    private class Clock(parser: XmlPullParser) {
++        private val hourLayer = parser.getInt("hourLayerIndex", ClockDrawableWrapper.INVALID_VALUE)
++        private val minuteLayer =
++            parser.getInt("minuteLayerIndex", ClockDrawableWrapper.INVALID_VALUE)
++        private val secondLayer =
++            parser.getInt("secondLayerIndex", ClockDrawableWrapper.INVALID_VALUE)
++        private val defaultHour = parser.getInt("defaultHour", 0)
++        private val defaultMinute = parser.getInt("defaultMinute", 0)
++        private val defaultSecond = parser.getInt("defaultSecond", 0)
++
++        fun createIcon(icon: Drawable): Drawable? =
++            ClockDrawableWrapper.create(
++                icon,
++                hourLayer,
++                minuteLayer,
++                secondLayer,
++                defaultHour,
++                defaultMinute,
++                defaultSecond,
++            )
++
++        private fun XmlPullParser.getInt(name: String, default: Int) =
++            getAttributeValue(null, name)?.toIntOrNull() ?: default
++    }
++
++    /** What appfilter.xml says. The values are names of drawables. */
++    private inner class Content {
++        var resources: Resources? = null
++        val icons = HashMap<ComponentName, String>()
++
++        /** The names only miss the day at the end. */
++        val calendars = HashMap<ComponentName, String>()
++        val clocks = HashMap<String, Clock>()
++
++        /** For kinds of apps, such as :BROWSER. */
++        val generalIcons = LinkedHashMap<String, String>()
++
++        // For apps without an icon: one of each is behind it, cuts it out or is in front of it
++        val backs = ArrayList<String>()
++        val masks = ArrayList<String>()
++        val fronts = ArrayList<String>()
++        var scale = 1f
++
++        fun load() {
++            try {
++                val resources = packageManager.getResourcesForApplication(packageName)
++                this.resources = resources
++                val id = resources.getIdentifier("appfilter", "xml", packageName)
++                if (id != Resources.ID_NULL) {
++                    resources.getXml(id).use(::parse)
++                } else {
++                    resources.assets.open("appfilter.xml").use {
++                        parse(Xml.newPullParser().apply { setInput(it, null) })
++                    }
++                }
++            } catch (e: Exception) {
++                // Everything before the error still works
++                Log.e(TAG, "Can't read all icons of $packageName", e)
++            }
++        }
++
++        private fun parse(parser: XmlPullParser) {
++            while (parser.next() != XmlPullParser.END_DOCUMENT) {
++                if (parser.eventType != XmlPullParser.START_TAG) continue
++                when (parser.name) {
++                    "item" -> {
++                        parser.readApp("drawable", icons)
++                        parser.readKind()
++                    }
++                    "calendar" -> parser.readApp("prefix", calendars)
++                    "dynamic-clock" ->
++                        parser.getAttributeValue(null, "drawable")?.let {
++                            clocks[it] = Clock(parser)
++                        }
++                    "iconback" -> parser.readNames(backs)
++                    "iconmask" -> parser.readNames(masks)
++                    "iconupon" -> parser.readNames(fronts)
++                    "scale" ->
++                        parser.getAttributeValue(null, "factor")?.toFloatOrNull()?.let {
++                            scale = it.coerceIn(0.1f, 2f)
++                        }
++                }
++            }
++        }
++
++        /**
++         * The app looks like this: ComponentInfo{com.example/com.example.MainActivity}
++         *
++         * Some packs have several ones there, with commas. Ignored are entries without the attribute,
++         * such as OnePlus' own format for icons which change.
++         */
++        private fun XmlPullParser.readApp(attribute: String, map: MutableMap<ComponentName, String>) {
++            val apps = getAttributeValue(null, "component") ?: return
++            val name = getAttributeValue(null, attribute) ?: return
++            for (app in apps.substringAfter('{').substringBefore('}').split(',')) {
++                map[ComponentName.unflattenFromString(app.trim()) ?: continue] = name
++            }
++        }
++
++        /** The kind looks like this: :BROWSER. Some are also for parts of a launcher, which we don't use. */
++        private fun XmlPullParser.readKind() {
++            val kind = getAttributeValue(null, "component")?.takeIf { it.startsWith(':') } ?: return
++            generalIcons[kind] = getAttributeValue(null, "drawable") ?: return
++        }
++
++        /** Has the attributes img1, img2 and so on. */
++        private fun XmlPullParser.readNames(list: MutableList<String>) {
++            for (i in 0 until attributeCount) {
++                if (getAttributeName(i).startsWith("img")) list.add(getAttributeValue(i))
++            }
++        }
++    }
++
++    companion object {
++        private const val TAG = "IconPack"
++        private const val ICON_SIZE_DP = 48
++
++        /** How to find the default app of each kind, except for calls and SMS. */
++        private val KINDS =
++            mapOf(
++                ":BROWSER" to
++                    Intent(Intent.ACTION_VIEW, Uri.parse("http://"))
++                        .addCategory(Intent.CATEGORY_BROWSABLE),
++                ":CALCULATOR" to mainIntent(Intent.CATEGORY_APP_CALCULATOR),
++                ":CALENDAR" to mainIntent(Intent.CATEGORY_APP_CALENDAR),
++                ":CAMERA" to Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA),
++                ":CLOCK" to Intent(AlarmClock.ACTION_SHOW_ALARMS),
++                ":CONTACTS" to mainIntent(Intent.CATEGORY_APP_CONTACTS),
++                ":EMAIL" to mainIntent(Intent.CATEGORY_APP_EMAIL),
++                ":GALLERY" to mainIntent(Intent.CATEGORY_APP_GALLERY),
++            )
++
++        private fun mainIntent(category: String) = Intent(Intent.ACTION_MAIN).addCategory(category)
++
++        /**
++         * Icon packs say with one of these that they are one. Each is from another launcher, but the
++         * format is the same.
++         */
++        private val INTENTS =
++            listOf(
++                "com.anddoes.launcher.THEME",
++                "com.fede.launcher.THEME_ICONPACK",
++                "com.gau.go.launcherex.theme",
++                "com.gridappsinc.launcher.theme.apk_action",
++                "com.lineageos.trebuchet.THEME",
++                "com.novalauncher.THEME",
++                "com.phonemetra.turbo.launcher.icons.ACTION_PICK_ICON",
++                "com.sonymobile.home.ICON_PACK",
++                "com.teslacoilsw.launcher.THEME",
++                "net.oneplus.launcher.icons.ACTION_PICK_ICON",
++                "org.adw.launcher.THEMES",
++                "org.adw.launcher.icons.ACTION_PICK_ICON",
++            )
++                .map(::Intent) + Intent(Intent.ACTION_MAIN).addCategory("com.novalauncher.THEME")
++
++        fun getInstalled(context: Context): List<ApplicationInfo> =
++            INTENTS.flatMap { context.packageManager.queryIntentActivities(it, 0) }
++                .map { it.activityInfo.applicationInfo }
++                .distinctBy { it.packageName }
++                .filter { hasAppFilter(context, it) }
++
++        /** Themes and icon pickers can have the same intents, but no icons for apps. */
++        private fun hasAppFilter(context: Context, app: ApplicationInfo): Boolean =
++            try {
++                val resources = context.packageManager.getResourcesForApplication(app)
++                resources.getIdentifier("appfilter", "xml", app.packageName) != Resources.ID_NULL ||
++                    resources.assets.list("")?.contains("appfilter.xml") == true
++            } catch (e: Exception) {
++                Log.w(TAG, "Can't read ${app.packageName}", e)
++                false
++            }
++
++        /** Returns null if the icon pack isn't installed. */
++        fun get(context: Context, packageName: String): IconPack? =
++            try {
++                val info = context.packageManager.getPackageInfo(packageName, 0)
++                IconPack(context, packageName, "$packageName:${info.lastUpdateTime}")
++            } catch (_: NameNotFoundException) {
++                null
++            }
++    }
++}
+diff --git a/src/com/android/launcher3/icons/LauncherIconProvider.java b/src/com/android/launcher3/icons/LauncherIconProvider.java
+index 10cd5cb..389b25c 100644
+--- a/src/com/android/launcher3/icons/LauncherIconProvider.java
++++ b/src/com/android/launcher3/icons/LauncherIconProvider.java
+@@ -16,13 +16,20 @@
+ package com.android.launcher3.icons;
+ 
+ import android.content.Context;
++import android.content.pm.ApplicationInfo;
++import android.content.pm.ComponentInfo;
++import android.content.pm.PackageItemInfo;
+ import android.content.res.Resources;
+ import android.content.res.XmlResourceParser;
++import android.graphics.drawable.Drawable;
+ import android.text.TextUtils;
+ import android.util.ArrayMap;
+ import android.util.Log;
+ 
++import androidx.annotation.Nullable;
++
+ import com.android.launcher3.R;
++import com.android.launcher3.Utilities;
+ import com.android.launcher3.config.FeatureFlags;
+ import com.android.launcher3.dagger.ApplicationContext;
+ import com.android.launcher3.dagger.LauncherAppSingleton;
+@@ -30,11 +37,14 @@ import com.android.launcher3.graphics.ThemeManager;
+ 
+ import org.xmlpull.v1.XmlPullParser;
+ 
++import java.time.LocalDate;
+ import java.util.Collections;
+ import java.util.Map;
+ 
+ import javax.inject.Inject;
+ 
++import kotlin.jvm.functions.Function0;
++
+ /**
+  * Extension of {@link IconProvider} with support for overriding theme icons
+  */
+@@ -69,11 +79,56 @@ public class LauncherIconProvider extends IconProvider {
+     @Override
+     public void updateSystemState() {
+         super.updateSystemState();
++        IconPack iconPack = getIconPack();
++        if (iconPack != null) {
++            iconPack.resetDefaultApps();
++        }
++        String themeCode = mThemeManager.getIconState().getThemeCode();
+         mSystemState = mSystemState.withTheme(
+-                mThemeManager.getIconState().getThemeCode(),
++                iconPack == null ? themeCode : themeCode + "," + iconPack.getId(),
+                 mThemeManager.getIconState().isCircle());
+     }
+ 
++    @Override
++    public PersistedItemState getStateForApp(@Nullable ApplicationInfo appInfo) {
++        PersistedItemState state = super.getStateForApp(appInfo);
++        IconPack iconPack = getIconPack();
++        if (appInfo == null || iconPack == null) {
++            return state;
++        }
++        if (iconPack.getCalendarPackages().contains(appInfo.packageName)) {
++            state = state.withAdditionalValues(
++                    Integer.toString(LocalDate.now().getDayOfMonth()));
++        }
++        String generalIcon = iconPack.getGeneralIcon(appInfo.packageName);
++        return generalIcon == null ? state : state.withAdditionalValues(generalIcon);
++    }
++
++    @Override
++    public Drawable getIcon(ComponentInfo info, int iconDpi) {
++        return getIconFromPack(info, iconDpi, () -> super.getIcon(info, iconDpi));
++    }
++
++    @Override
++    public Drawable getIcon(ApplicationInfo info, int iconDpi) {
++        return getIconFromPack(info, iconDpi, () -> super.getIcon(info, iconDpi));
++    }
++
++    private Drawable getIconFromPack(PackageItemInfo info, int iconDpi,
++            Function0<Drawable> loadIcon) {
++        IconPack iconPack = getIconPack();
++        // The system marks the icons of archived apps
++        if (iconPack == null || (Utilities.ATLEAST_V && info.isArchived)) {
++            return loadIcon.invoke();
++        }
++        return iconPack.getIcon(info, iconDpi, loadIcon);
++    }
++
++    @Nullable
++    private IconPack getIconPack() {
++        return mThemeManager.getIconState().getIconPack();
++    }
++
+     private Map<String, ThemeData> getThemedIconMap() {
+         if (mThemedIconMap != null) {
+             return mThemedIconMap;
+diff --git a/src/com/android/launcher3/settings/IconPackPreference.kt b/src/com/android/launcher3/settings/IconPackPreference.kt
+new file mode 100644
+index 0000000..daab4d4
+--- /dev/null
++++ b/src/com/android/launcher3/settings/IconPackPreference.kt
+@@ -0,0 +1,90 @@
++/*
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++package com.android.launcher3.settings
++
++import android.app.AlertDialog
++import android.content.ActivityNotFoundException
++import android.content.Context
++import android.content.Intent
++import android.util.AttributeSet
++import androidx.preference.Preference
++import com.android.launcher3.LauncherPrefChangeListener
++import com.android.launcher3.LauncherPrefs
++import com.android.launcher3.R
++import com.android.launcher3.graphics.ThemeManager.Companion.PREF_ICON_PACK
++import com.android.launcher3.icons.IconPack
++
++/**
++ * Lets the user choose an icon pack in Wallpaper & style, or here if that isn't installed.
++ * ListPreference needs an AppCompat theme, which we don't have.
++ */
++class IconPackPreference(context: Context, attrs: AttributeSet?) : Preference(context, attrs) {
++
++    private class Choice(val packageName: String, val label: CharSequence)
++
++    private val prefListener = LauncherPrefChangeListener {
++        if (it == PREF_ICON_PACK.sharedPrefKey) updateSummary(getChoices())
++    }
++
++    override fun onAttached() {
++        super.onAttached()
++        LauncherPrefs.get(context).addListener(prefListener, PREF_ICON_PACK)
++        updateSummary(getChoices())
++    }
++
++    override fun onDetached() {
++        LauncherPrefs.get(context).removeListener(prefListener, PREF_ICON_PACK)
++        super.onDetached()
++    }
++
++    override fun onClick() {
++        val picker = context.getString(R.string.wallpaper_picker_package)
++        if (picker.isEmpty()) return showChoices()
++        try {
++            context.startActivity(
++                Intent(Intent.ACTION_SET_WALLPAPER)
++                    .setPackage(picker)
++                    // The page with the style of the icons
++                    .putExtra("destination", "icons")
++            )
++        } catch (_: ActivityNotFoundException) {
++            showChoices()
++        }
++    }
++
++    private fun showChoices() {
++        val choices = getChoices()
++        updateSummary(choices)
++        AlertDialog.Builder(context)
++            .setTitle(title)
++            .setSingleChoiceItems(
++                choices.map { it.label }.toTypedArray(),
++                choices.indexOf(getChosen(choices)),
++            ) { dialog, index ->
++                LauncherPrefs.get(context).put(PREF_ICON_PACK, choices[index].packageName)
++                dialog.dismiss()
++            }
++            .setNegativeButton(android.R.string.cancel, null)
++            .show()
++    }
++
++    /** The first one is no icon pack. */
++    private fun getChoices(): List<Choice> =
++        listOf(Choice("", context.getText(R.string.foxirom_icon_pack_default))) +
++            IconPack.getInstalled(context)
++                .map { Choice(it.packageName, it.loadLabel(context.packageManager)) }
++                .sortedBy { it.label.toString().lowercase() }
++
++    private fun getChosen(choices: List<Choice>): Choice {
++        val packageName = LauncherPrefs.get(context).get(PREF_ICON_PACK)
++        return choices.find { it.packageName == packageName } ?: choices.first()
++    }
++
++    private fun updateSummary(choices: List<Choice>) {
++        summary =
++            if (choices.size == 1) context.getText(R.string.foxirom_icon_pack_none)
++            else getChosen(choices).label
++    }
++}

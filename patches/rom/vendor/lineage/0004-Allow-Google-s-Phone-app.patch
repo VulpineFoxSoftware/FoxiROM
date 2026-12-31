@@ -1,0 +1,66 @@
+Subject: [PATCH] Allow Google's Phone app
+
+The user can install it, it isn't part of the ROM. It asks for a system feature and a library.
+---
+diff --git a/config/common_mobile.mk b/config/common_mobile.mk
+index dd52cdc..3489ad9 100644
+--- a/config/common_mobile.mk
++++ b/config/common_mobile.mk
+@@ -90,4 +90,8 @@ PRODUCT_PACKAGES += \
+ 
+ # Rules for Play services (microG or Google's), which the user can install
+ PRODUCT_PACKAGES += \
++    com.google.android.dialer.support \
+     play-services.xml
++
++PRODUCT_ARTIFACT_PATH_REQUIREMENT_ALLOWED_LIST += \
++    system/framework/com.google.android.dialer.support.jar
+diff --git a/play-services/Android.bp b/play-services/Android.bp
+index e64d7af..09e7adb 100644
+--- a/play-services/Android.bp
++++ b/play-services/Android.bp
+@@ -5,3 +5,15 @@ prebuilt_etc {
+     filename_from_src: true,
+     product_specific: true,
+ }
++
++// Google's Phone app only checks that a library with this name exists
++java_library {
++    name: "com.google.android.dialer.support",
++    srcs: ["DialerSupport.java"],
++    sdk_version: "current",
++    installable: true,
++    // Only the jar in /system/framework, no compiled files next to it
++    dex_preopt: {
++        enabled: false,
++    },
++}
+diff --git a/play-services/DialerSupport.java b/play-services/DialerSupport.java
+new file mode 100644
+index 0000000..387cb13
+--- /dev/null
++++ b/play-services/DialerSupport.java
+@@ -0,0 +1,6 @@
++package org.foxirom.playservices;
++
++/** Only here because a library needs at least one class. */
++final class DialerSupport {
++    private DialerSupport() {}
++}
+diff --git a/play-services/play-services.xml b/play-services/play-services.xml
+index de32b1d..5b872a2 100644
+--- a/play-services/play-services.xml
++++ b/play-services/play-services.xml
+@@ -7,6 +7,12 @@
+     <feature name="com.google.android.feature.GOOGLE_BUILD" />
+     <feature name="com.google.android.feature.GOOGLE_EXPERIENCE" />
+ 
++    <!-- Google's Phone app can't be installed without them. The library is our own and empty.
++         It's in /system because Magisk modules replace it there. -->
++    <feature name="com.google.android.apps.dialer.SUPPORTED" />
++    <library name="com.google.android.dialer.support"
++        file="/system/framework/com.google.android.dialer.support.jar" />
++
+     <!-- Push messages -->
+     <allow-implicit-broadcast action="com.google.android.c2dm.intent.RECEIVE" />
+     <allow-in-power-save package="com.google.android.gms" />

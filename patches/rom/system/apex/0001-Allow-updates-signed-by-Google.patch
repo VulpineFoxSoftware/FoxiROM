@@ -1,0 +1,146 @@
+Subject: [PATCH] Allow updates signed by Google
+
+If the user allows it in the developer options, an APEX signed by Google can replace the one of the ROM. The keys are in
+vendor/lineage/google-names/google-apex-keys.txt.
+
+When it is not allowed anymore, apexd skips these updates at the next boot and uses the APEXes of the ROM again.
+---
+diff --git a/apexd/Android.bp b/apexd/Android.bp
+index 17f2311..c068307 100644
+--- a/apexd/Android.bp
++++ b/apexd/Android.bp
+@@ -215,6 +215,7 @@ cc_library_static {
+         "apexd_checkpoint.cpp",
+         "apexd_dm.cpp",
+         "apexd_dump.cpp",
++        "apexd_google_apex.cpp",
+         "apexd_image_manager.cpp",
+         "apexd_lifecycle.cpp",
+         "apexd_loop.cpp",
+diff --git a/apexd/apex_file_repository.cpp b/apexd/apex_file_repository.cpp
+index df1f6db..204836c 100644
+--- a/apexd/apex_file_repository.cpp
++++ b/apexd/apex_file_repository.cpp
+@@ -34,6 +34,7 @@
+ #include "apex_constants.h"
+ #include "apex_file.h"
+ #include "apexd_brand_new_verifier.h"
++#include "apexd_google_apex.h"
+ #include "apexd_utils.h"
+ #include "apexd_vendor_apex.h"
+ 
+@@ -423,7 +424,8 @@ void ApexFileRepository::AddDataApexFiles(std::vector<ApexFile>&& apex_files) {
+     auto preinstalled = pre_installed_store_.find(name);
+     if (preinstalled != pre_installed_store_.end()) {
+       if (preinstalled->second.GetBundledPublicKey() !=
+-          apex_file.GetBundledPublicKey()) {
++              apex_file.GetBundledPublicKey() &&
++          !IsAllowedGoogleApex(apex_file)) {
+         // Ignore data apex if public key doesn't match with pre-installed apex
+         LOG(ERROR) << "Skipping " << file
+                    << " : public key doesn't match pre-installed one";
+diff --git a/apexd/apexd.cpp b/apexd/apexd.cpp
+index 42bac2d..14e836c 100644
+--- a/apexd/apexd.cpp
++++ b/apexd/apexd.cpp
+@@ -82,6 +82,7 @@
+ #include "apexd_brand_new_verifier.h"
+ #include "apexd_checkpoint.h"
+ #include "apexd_dm.h"
++#include "apexd_google_apex.h"
+ #include "apexd_image_manager.h"
+ #include "apexd_lifecycle.h"
+ #include "apexd_loop.h"
+@@ -1146,7 +1147,8 @@ Result<void> CheckBundledPublicKeyMatchesPreinstalled(const ApexFile& apex) {
+       ApexFileRepository::GetInstance().GetPreInstalledApex(name);
+   if (preinstalled.has_value()) {
+     if (preinstalled->get().GetBundledPublicKey() ==
+-        apex.GetBundledPublicKey()) {
++            apex.GetBundledPublicKey() ||
++        IsAllowedGoogleApex(apex)) {
+       return {};
+     }
+     return Error() << "public key doesn't match the pre-installed one";
+diff --git a/apexd/apexd_google_apex.cpp b/apexd/apexd_google_apex.cpp
+new file mode 100644
+index 0000000..8ac8f57
+--- /dev/null
++++ b/apexd/apexd_google_apex.cpp
+@@ -0,0 +1,56 @@
++/*
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++#include "apexd_google_apex.h"
++
++#include <android-base/file.h>
++#include <android-base/hex.h>
++#include <android-base/logging.h>
++#include <android-base/properties.h>
++#include <android-base/strings.h>
++#include <openssl/sha.h>
++
++#include <string>
++#include <vector>
++
++namespace android::apex {
++
++namespace {
++
++// Also used by GoogleApexKeys in the framework.
++constexpr const char* kAllowGoogleApexProp = "persist.sys.foxirom.allow_google_apex";
++constexpr const char* kGoogleApexKeysPath = "/system_ext/etc/google-apex-keys.txt";
++
++std::string Sha256(const std::string& data) {
++  uint8_t digest[SHA256_DIGEST_LENGTH];
++  SHA256(reinterpret_cast<const uint8_t*>(data.data()), data.size(), digest);
++  return base::HexString(digest, sizeof(digest));
++}
++
++}  // namespace
++
++bool IsAllowedGoogleApex(const ApexFile& apex) {
++  // Not set yet when apexd-bootstrap runs, but that only uses preinstalled APEXes.
++  if (!base::GetBoolProperty(kAllowGoogleApexProp, false)) {
++    return false;
++  }
++  std::string keys;
++  if (!base::ReadFileToString(kGoogleApexKeysPath, &keys)) {
++    PLOG(ERROR) << "Failed to read " << kGoogleApexKeysPath;
++    return false;
++  }
++  const std::string& name = apex.GetManifest().name();
++  const std::string key = Sha256(apex.GetBundledPublicKey());
++  for (const auto& line : base::Split(keys, "\n")) {
++    // <APEX name> <package name> <SHA-256 of the public key> <SHA-256 of the certificate>
++    const std::vector<std::string> fields = base::Tokenize(line, " ");
++    if (fields.size() >= 4 && fields[0] == name && fields[2] == key) {
++      LOG(INFO) << "Allowing " << apex.GetPath() << " signed by Google";
++      return true;
++    }
++  }
++  return false;
++}
++
++}  // namespace android::apex
+diff --git a/apexd/apexd_google_apex.h b/apexd/apexd_google_apex.h
+new file mode 100644
+index 0000000..e9796d7
+--- /dev/null
++++ b/apexd/apexd_google_apex.h
+@@ -0,0 +1,15 @@
++/*
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++#pragma once
++
++#include "apex_file.h"
++
++namespace android::apex {
++
++// Whether an update may replace a preinstalled APEX which has a different key. It has to be signed by Google,
++// and the user has to allow it in the developer options.
++bool IsAllowedGoogleApex(const ApexFile& apex);
++
++}  // namespace android::apex

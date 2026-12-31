@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+     SPDX-License-Identifier: Apache-2.0
+-->
+
+<!-- Apps which the setup wizard and Settings > Apps > Optional apps can download.
+
+     source:    google, fdroid, izzyondroid, microg, cleanapk or github:owner/repository@tag (the newest release with
+                a tag which starts like this, for example @v for v1.0 and v2.0). With "_then_" between them the next one
+                is tried if one fails: google_then_cleanapk, fdroid_then_cleanapk, microg_then_cleanapk
+                If none works, the user can choose an APK file. It needs the same signature.
+     signature: SHA-256 of the certificate. Files with another one are never installed. If the developer changed
+                the key it is the first one, because the APK proves that the newer keys belong to it.
+     icon:      optional, a square PNG as base64 (base64 -w0 icon.png). Shown until the user allows to download the
+                icons, and if that fails. Without it there is an arrow. Only for icons which the ROM may contain:
+                not the ones of Google.
+
+     CleanAPK only has apps from F-Droid now (December 2026), so google_then_cleanapk makes no sense for these. -->
+<apps>
+    <!-- Not used if the ROM contains microG itself -->
+    <app package="com.google.android.gms" name="microG Services" source="microg_then_cleanapk"
+        signature="9bd06727e62796c0130eb6dab39b73157451582cbd138e86c468acc395d14165" />
+    <app package="com.android.vending" name="microG Companion" source="microg_then_cleanapk"
+        signature="9bd06727e62796c0130eb6dab39b73157451582cbd138e86c468acc395d14165" />
+
+    <app package="com.google.android.gms" name="Google Play services" source="google"
+        signature="f0fd6c5b410f25cb25c3b53346c8972fae30f8ee7411df910480ad6b2d60db83" />
+    <!-- Not a normal app of Google Play: we ask for its updates, like the Play Store itself -->
+    <app package="com.android.vending" name="Google Play Store" source="google"
+        signature="f0fd6c5b410f25cb25c3b53346c8972fae30f8ee7411df910480ad6b2d60db83" />
+
+    <app package="com.google.android.calculator" name="Google Calculator" source="google"
+        signature="90e8b84c91ae47530018af7fc35a943716fc8d2271f03548a1833be0166e2066" />
+    <app package="com.google.android.calendar" name="Google Calendar" source="google"
+        signature="f0fd6c5b410f25cb25c3b53346c8972fae30f8ee7411df910480ad6b2d60db83" />
+    <app package="com.android.chrome" name="Google Chrome" source="google"
+        signature="f0fd6c5b410f25cb25c3b53346c8972fae30f8ee7411df910480ad6b2d60db83" />
+    <app package="com.google.android.deskclock" name="Google Clock" source="google"
+        signature="f0fd6c5b410f25cb25c3b53346c8972fae30f8ee7411df910480ad6b2d60db83" />
+    <app package="com.google.android.contacts" name="Google Contacts" source="google"
+        signature="917f8719d4c2c892dbf26bbe2bdb179fff0e0ddbeb8ff9f31a4dd98bb4a4d25d" />
+    <app package="com.google.android.inputmethod.latin" name="Gboard" source="google"
+        signature="f0fd6c5b410f25cb25c3b53346c8972fae30f8ee7411df910480ad6b2d60db83" />
+    <app package="com.google.android.apps.messaging" name="Google Messages" source="google"
+        signature="cc75526d6c0f80ac3b3a84eb44838440dbbe6b124443a7c7d7bd19182ac022c9" />
+    <app package="com.google.android.dialer" name="Phone by Google" source="google"
+        signature="e2d049f3a01192f620b1240615fa8c13badc553c22bc6fddfca45c84d8fc545d" />
+    <!-- Google Play doesn't offer it (December 2026), it is only part of the system of Pixels. So this needs an APK
+         file. frameworks/base 0022 allows the hidden APIs which it uses. -->
+    <app package="com.google.android.apps.nexuslauncher" name="Pixel Launcher" source="google"
+        signature="a86bdb059f28f265162d64ce6c8d9772901d227e741581d1f04a5ed132a574d0" />
+    <app package="com.google.android.apps.photos" name="Google Photos" source="google"
+        signature="3d7a1223019aa39d9ea0e3436ab7c0896bfb4fb679f4de5fe7c23f326c8f994a" />
+    <app package="com.google.android.apps.recorder" name="Google Recorder" source="google"
+        signature="26ec42c1c3f78b73d29042b06c7d9b2349e0911ae510f1adce745f9c699856f9" />
+    <app package="com.google.android.apps.youtube.music" name="YouTube Music" source="google"
+        signature="a2a1ad7ba7f41dfca4514e2afeb90691719af6d0fdbed4b09bbf0ed897701ceb" />
+
+    <!-- Three different apps, all of them can be installed. frameworks/base 0036 lets them be the recents app. -->
+    <app package="app.lawnchair" name="Lawnchair"
+        source="github:LawnchairLauncher/lawnchair@v_then_izzyondroid"
+        signature="747c3645b357258b2e23e851e53c96747fe0add007e5ba2cd97e8c85572e4dc5" />
+    <app package="app.lawnchair.nightly" name="Lawnchair Nightly"
+        source="github:LawnchairLauncher/lawnchair@nightly"
+        signature="747c3645b357258b2e23e851e53c96747fe0add007e5ba2cd97e8c85572e4dc5" />
+    <app package="app.lawnchair.play" name="Lawnchair (Google Play)" source="google"
+        signature="47ac92631c603513cc8d26dd9cffe0719a8b365544dccec2095824ec256120a7" />
+</apps>

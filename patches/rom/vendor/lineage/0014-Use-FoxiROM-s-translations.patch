@@ -1,0 +1,19 @@
+Subject: [PATCH] Use FoxiROM's translations
+
+Only for texts which have none, see translations/ in the project.
+---
+diff --git a/config/common.mk b/config/common.mk
+index 6d5f805..aa2a282 100644
+--- a/config/common.mk
++++ b/config/common.mk
+@@ -273,6 +273,10 @@ CUSTOM_LOCALES += \
+ PRODUCT_ENFORCE_RRO_EXCLUDED_OVERLAYS += vendor/crowdin/overlay
+ PRODUCT_PACKAGE_OVERLAYS += vendor/crowdin/overlay
+ 
++# For texts without a translation, made by FoxiROM's make-source.sh
++PRODUCT_ENFORCE_RRO_EXCLUDED_OVERLAYS += vendor/foxirom/translations
++PRODUCT_PACKAGE_OVERLAYS += vendor/foxirom/translations
++
+ PRODUCT_EXTRA_RECOVERY_KEYS += \
+     vendor/lineage/build/target/product/security/lineage
+ 

@@ -1,0 +1,93 @@
+Subject: [PATCH] Show Google Play system updates if allowed
+
+Only with the switch for Google signed APEXes, and an app which installs the updates (the Play Store).
+---
+diff --git a/res/values/foxi_strings.xml b/res/values/foxi_strings.xml
+index df2b1bf..eabed80 100644
+--- a/res/values/foxi_strings.xml
++++ b/res/values/foxi_strings.xml
+@@ -11,4 +11,7 @@
+     <string name="foxirom_reset_setup_wizard">Reset setup wizard</string>
+     <string name="foxirom_reset_setup_wizard_summary">Test the setup of a new device again, without deleting any data</string>
+     <string name="foxirom_reset_setup_wizard_message">The setup wizard starts after the restart. Your apps and data stay, but the choices you make there change your current settings, for example the language or the navigation bar.</string>
++
++    <!-- Android version: Google Play system update -->
++    <string name="foxirom_module_version_none">No update installed</string>
+ </resources>
+diff --git a/src/com/android/settings/deviceinfo/firmwareversion/MainlineModuleVersionPreference.kt b/src/com/android/settings/deviceinfo/firmwareversion/MainlineModuleVersionPreference.kt
+index 21f3283..e3fe6ac 100644
+--- a/src/com/android/settings/deviceinfo/firmwareversion/MainlineModuleVersionPreference.kt
++++ b/src/com/android/settings/deviceinfo/firmwareversion/MainlineModuleVersionPreference.kt
+@@ -22,6 +22,7 @@ import android.content.pm.PackageManager
+ import android.text.format.DateFormat
+ import android.util.Log
+ import androidx.preference.Preference
++import com.android.internal.content.GoogleApexKeys
+ import com.android.settings.R
+ import com.android.settings.utils.getLocale
+ import com.android.settingslib.datastore.KeyValueStore
+@@ -79,8 +80,8 @@ class MainlineModuleVersionPreference :
+ 
+         val date = parseDate("yyyy-MM-dd") ?: parseDate("yyyy-MM")
+         return if (date == null) {
+-            Log.w(TAG, "Cannot parse mainline versionName ($version) as date")
+-            version
++            // The version of the ROM's own modules isn't a date
++            context.getString(R.string.foxirom_module_version_none)
+         } else {
+             DateFormat.format(DateFormat.getBestDateTimePattern(locale, "dMMMMyyyy"), date)
+         }
+@@ -100,11 +101,12 @@ class MainlineModuleVersionPreference :
+     }
+ 
+     override val availabilityDescription =
+-        "The device must have a mainline module version."
++        "Google-signed APEX modules must be allowed in the developer options."
+ 
+-    override fun getAvailabilityStability() = PreconditionStability.STABLE_UNTIL_APK_UPDATE
++    override fun getAvailabilityStability() = PreconditionStability.UNSTABLE
+ 
+-    override fun isAvailable(context: Context) = getModuleVersion(context).isNotEmpty()
++    override fun isAvailable(context: Context) =
++        GoogleApexKeys.isAllowed() && getModuleVersion(context).isNotEmpty()
+ 
+     override fun bind(preference: Preference, metadata: PreferenceMetadata) {
+         super.bind(preference, metadata)
+@@ -119,23 +121,28 @@ class MainlineModuleVersionPreference :
+     private fun getModuleVersion(context: Context): String =
+         moduleVersion ?: context.getVersion().also { moduleVersion = it }
+ 
+-    private fun Context.getVersion(): String {
+-        val moduleProvider =
+-            getString(com.android.internal.R.string.config_defaultModuleMetadataProvider)
+-        if (moduleProvider.isEmpty()) return ""
+-        return try {
+-            packageManager.getPackageInfo(moduleProvider, 0)?.versionName ?: ""
++    // Google's updates contain their own package with the version
++    private fun Context.getVersion(): String =
++        getVersion(GOOGLE_MODULE_METADATA)
++            ?: getVersion(
++                getString(com.android.internal.R.string.config_defaultModuleMetadataProvider)
++            )
++            ?: ""
++
++    private fun Context.getVersion(moduleProvider: String): String? =
++        try {
++            packageManager.getPackageInfo(moduleProvider, 0)?.versionName
+         } catch (e: PackageManager.NameNotFoundException) {
+-            Log.e(TAG, "Failed to get mainline version.", e)
+-            ""
++            Log.d(TAG, "$moduleProvider is not installed")
++            null
+         }
+-    }
+ 
+     override val sensitivityLevel
+         get() = SensitivityLevel.NO_SENSITIVITY
+ 
+     companion object {
+         private const val TAG = "MainlineModulePreference"
++        private const val GOOGLE_MODULE_METADATA = "com.google.android.modulemetadata"
+         const val MODULE_UPDATE_ACTION = "android.settings.MODULE_UPDATE_SETTINGS"
+         const val MODULE_UPDATE_ACTION_V2 = "android.settings.MODULE_UPDATE_VERSIONS"
+     }

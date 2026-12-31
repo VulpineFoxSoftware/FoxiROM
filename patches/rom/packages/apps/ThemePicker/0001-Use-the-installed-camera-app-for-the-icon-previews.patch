@@ -1,0 +1,90 @@
+Subject: [PATCH] Use the installed camera app for the icon previews
+
+The styles of the icons were shown with the icon of an app which is not installed, so they were black.
+---
+diff --git a/AndroidManifest.xml b/AndroidManifest.xml
+index f39f784..6c45fd9 100755
+--- a/AndroidManifest.xml
++++ b/AndroidManifest.xml
+@@ -26,6 +26,10 @@
+         <package android:name="com.android.launcher3"/>
+         <package android:name="com.android.settings"/>
+         <package android:name="com.android.systemui"/>
++        <!-- The camera app for the style of the icons -->
++        <intent>
++            <action android:name="android.media.action.STILL_IMAGE_CAMERA" />
++        </intent>
+         <!-- Package of camera for icon shape -->
+         <package android:name="com.android.camera2" />
+         <package android:name="com.google.android.desktop.camera" />
+diff --git a/src/com/android/customization/picker/icon/ui/binder/ShapeIconViewBinder.kt b/src/com/android/customization/picker/icon/ui/binder/ShapeIconViewBinder.kt
+index bcafd6d..ac73c2c 100644
+--- a/src/com/android/customization/picker/icon/ui/binder/ShapeIconViewBinder.kt
++++ b/src/com/android/customization/picker/icon/ui/binder/ShapeIconViewBinder.kt
+@@ -17,9 +17,12 @@
+ package com.android.customization.picker.icon.ui.binder
+ 
+ import android.content.Context
++import android.content.Intent
++import android.content.pm.PackageManager
+ import android.content.pm.PackageManager.NameNotFoundException
+ import android.graphics.drawable.AdaptiveIconDrawable
+ import android.graphics.drawable.Drawable
++import android.provider.MediaStore
+ import android.util.Log
+ import android.widget.ImageView
+ import androidx.lifecycle.LifecycleOwner
+@@ -154,6 +157,20 @@ object ShapeIconViewBinder {
+         }
+     }
+ 
++    /** Loads the icon of the camera app, or of this app if there is none. */
++    fun loadPreviewAppIcon(context: Context): Drawable? {
++        val camera =
++            context.packageManager
++                .resolveActivity(
++                    Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA),
++                    PackageManager.MATCH_DEFAULT_ONLY,
++                )
++                ?.activityInfo
++                ?.packageName
++        return camera?.let { loadAppIcon(context, it) as? AdaptiveIconDrawable }
++            ?: loadAppIcon(context, context.packageName)
++    }
++
+     fun loadAppIcon(context: Context, packageName: String): Drawable? {
+         return try {
+             context.packageManager.getApplicationIcon(packageName)
+diff --git a/src/com/android/customization/picker/icon/ui/util/ThemePickerIconStyleViewUtil.kt b/src/com/android/customization/picker/icon/ui/util/ThemePickerIconStyleViewUtil.kt
+index 8551ba5..26a08b0 100644
+--- a/src/com/android/customization/picker/icon/ui/util/ThemePickerIconStyleViewUtil.kt
++++ b/src/com/android/customization/picker/icon/ui/util/ThemePickerIconStyleViewUtil.kt
+@@ -111,8 +111,7 @@ constructor(@ApplicationContext private val context: Context) : IconStyleViewUti
+     }
+ 
+     override fun getIcon(iconStyleModel: IconStyleModel?, shapePath: String?): Icon {
+-        val previewIconPackageName = context.resources.getString(R.string.camera_package)
+-        val appIconDrawable = ShapeIconViewBinder.loadAppIcon(context, previewIconPackageName)
++        val appIconDrawable = ShapeIconViewBinder.loadPreviewAppIcon(context)
+         return Icon.Loaded(
+             drawable =
+                 ShapeTileDrawable(
+diff --git a/src/com/android/wallpaper/customization/ui/binder/ThemePickerCustomizationOptionBinder.kt b/src/com/android/wallpaper/customization/ui/binder/ThemePickerCustomizationOptionBinder.kt
+index b6e8fc1..96d577f 100644
+--- a/src/com/android/wallpaper/customization/ui/binder/ThemePickerCustomizationOptionBinder.kt
++++ b/src/com/android/wallpaper/customization/ui/binder/ThemePickerCustomizationOptionBinder.kt
+@@ -404,13 +404,8 @@ constructor(private val defaultCustomizationOptionsBinder: DefaultCustomizationO
+                                     }
+                                 }
+                         } else {
+-                            val previewIconPackageName =
+-                                view.context.resources.getString(R.string.camera_package)
+                             val appIconDrawable =
+-                                ShapeIconViewBinder.loadAppIcon(
+-                                    view.context,
+-                                    previewIconPackageName,
+-                                )
++                                ShapeIconViewBinder.loadPreviewAppIcon(view.context)
+                             optionsViewModel.appIconPickerViewModel.shapeAndThemedIconSummary
+                                 .collect { summary ->
+                                     disposableHandle?.dispose()

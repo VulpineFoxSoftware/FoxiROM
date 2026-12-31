@@ -1,0 +1,17 @@
+Subject: [PATCH] Recognise updates by the build date
+
+See frameworks/base 0006.
+---
+diff --git a/src/com/android/settings/slices/SlicesDatabaseHelper.java b/src/com/android/settings/slices/SlicesDatabaseHelper.java
+index 19b6b4f..9797aa5 100644
+--- a/src/com/android/settings/slices/SlicesDatabaseHelper.java
++++ b/src/com/android/settings/slices/SlicesDatabaseHelper.java
+@@ -247,6 +247,6 @@ public class SlicesDatabaseHelper extends SQLiteOpenHelper {
+ 
+     @VisibleForTesting
+     String getBuildTag() {
+-        return Build.VERSION.INCREMENTAL;
++        return String.valueOf(Build.TIME);
+     }
+ }
+\ No newline at end of file

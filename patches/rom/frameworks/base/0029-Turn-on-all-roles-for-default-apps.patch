@@ -1,0 +1,91 @@
+Subject: [PATCH] Turn on all roles for default apps
+
+com.android.overlay.roles replaces com.android.role.notes.enabled, which was only for notes and off by default.
+---
+diff --git a/data/etc/preinstalled-packages-platform-overlays.xml b/data/etc/preinstalled-packages-platform-overlays.xml
+index 80ddfeb26..ecb7e479b 100644
+--- a/data/etc/preinstalled-packages-platform-overlays.xml
++++ b/data/etc/preinstalled-packages-platform-overlays.xml
+@@ -62,7 +62,7 @@
+     <install-in-user-type package="com.android.internal.systemui.navbar.transparent">
+         <install-in user-type="FULL" />
+     </install-in-user-type>
+-    <install-in-user-type package="com.android.role.notes.enabled">
++    <install-in-user-type package="com.android.overlay.roles">
+         <install-in user-type="FULL" />
+         <install-in user-type="PROFILE" />
+         <install-in user-type="SYSTEM" />
+diff --git a/packages/overlays/Android.bp b/packages/overlays/Android.bp
+index 44abb9ffb..19a02086c 100644
+--- a/packages/overlays/Android.bp
++++ b/packages/overlays/Android.bp
+@@ -32,7 +32,7 @@ phony {
+         "NavigationBarMode3ButtonOverlay",
+         "NavigationBarModeGesturalOverlay",
+         "TransparentNavigationBarOverlay",
+-        "NotesRoleEnabledOverlay",
++        "RolesOverlay",
+         "preinstalled-packages-platform-overlays.xml",
+     ],
+ }
+diff --git a/packages/overlays/RolesOverlay/Android.bp b/packages/overlays/RolesOverlay/Android.bp
+new file mode 100644
+index 000000000..0734d5517
+--- /dev/null
++++ b/packages/overlays/RolesOverlay/Android.bp
+@@ -0,0 +1,13 @@
++//
++// SPDX-License-Identifier: Apache-2.0
++//
++
++package {
++    default_applicable_licenses: ["frameworks_base_license"],
++}
++
++runtime_resource_overlay {
++    name: "RolesOverlay",
++    certificate: "platform",
++    product_specific: true,
++}
+diff --git a/packages/overlays/RolesOverlay/AndroidManifest.xml b/packages/overlays/RolesOverlay/AndroidManifest.xml
+new file mode 100644
+index 000000000..75caa3ad8
+--- /dev/null
++++ b/packages/overlays/RolesOverlay/AndroidManifest.xml
+@@ -0,0 +1,15 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++     SPDX-License-Identifier: Apache-2.0
++-->
++<!-- Static: always on, nobody can turn it off -->
++<manifest xmlns:android="http://schemas.android.com/apk/res/android"
++        package="com.android.overlay.roles"
++        android:versionCode="1"
++        android:versionName="1.0">
++    <overlay android:targetPackage="android"
++        android:isStatic="true"
++        android:priority="1" />
++
++    <application android:hasCode="false" />
++</manifest>
+diff --git a/packages/overlays/RolesOverlay/res/values/config.xml b/packages/overlays/RolesOverlay/res/values/config.xml
+new file mode 100644
+index 000000000..aed94a2e5
+--- /dev/null
++++ b/packages/overlays/RolesOverlay/res/values/config.xml
+@@ -0,0 +1,15 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++     SPDX-License-Identifier: Apache-2.0
++-->
++
++<!-- All roles for default apps which Android can turn on. The settings only show the ones for which
++     an app is installed. -->
++<resources>
++    <bool name="config_showDefaultAssistant">true</bool>
++    <!-- Only apps of the system can have this one -->
++    <bool name="config_showDefaultEmergency">true</bool>
++    <bool name="config_showDefaultHome">true</bool>
++    <bool name="config_enableDefaultNotes">true</bool>
++    <bool name="config_enableDefaultNotesForWorkProfile">true</bool>
++</resources>

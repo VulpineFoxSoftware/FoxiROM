@@ -1,0 +1,33 @@
+Subject: [PATCH] Open the wallpaper app of the ROM if Google's is missing
+
+"Wallpaper & style" of the Pixel Launcher only asks for Google's app, and says "App isn't installed" without it.
+---
+diff --git a/services/core/java/com/android/server/wm/ActivityTaskSupervisor.java b/services/core/java/com/android/server/wm/ActivityTaskSupervisor.java
+index 3a483eeb6..89d25caef 100644
+--- a/services/core/java/com/android/server/wm/ActivityTaskSupervisor.java
++++ b/services/core/java/com/android/server/wm/ActivityTaskSupervisor.java
+@@ -788,9 +788,23 @@ public class ActivityTaskSupervisor implements RecentTasks.Callbacks {
+             // (e.g. AMS.startActivityAsUser).
+             final long token = Binder.clearCallingIdentity();
+             try {
+-                return mService.getPackageManagerInternalLocked().resolveIntent(
++                final PackageManagerInternal pm = mService.getPackageManagerInternalLocked();
++                ResolveInfo info = pm.resolveIntent(
+                         intent, resolvedType, modifiedFlags, privateResolveFlags, userId, true,
+                         filterCallingUid, callingPid);
++                if (info == null && Intent.ACTION_SET_WALLPAPER.equals(intent.getAction())
++                        && "com.google.android.apps.wallpaper".equals(intent.getPackage())) {
++                    // The Pixel Launcher only asks for Google's app. If that isn't installed, use
++                    // the one of the ROM.
++                    intent.setPackage("com.android.wallpaper");
++                    info = pm.resolveIntent(
++                            intent, resolvedType, modifiedFlags, privateResolveFlags, userId, true,
++                            filterCallingUid, callingPid);
++                    if (info == null) {
++                        intent.setPackage("com.google.android.apps.wallpaper");
++                    }
++                }
++                return info;
+             } finally {
+                 Binder.restoreCallingIdentity(token);
+             }

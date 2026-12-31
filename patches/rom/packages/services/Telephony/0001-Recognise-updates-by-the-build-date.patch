@@ -1,0 +1,28 @@
+Subject: [PATCH] Recognise updates by the build date
+
+See frameworks/base 0006.
+---
+diff --git a/src/com/android/phone/CarrierConfigLoader.java b/src/com/android/phone/CarrierConfigLoader.java
+index 4d77c79..04cf73c 100644
+--- a/src/com/android/phone/CarrierConfigLoader.java
++++ b/src/com/android/phone/CarrierConfigLoader.java
+@@ -579,16 +579,16 @@ public class CarrierConfigLoader extends ICarrierConfigLoader.Stub {
+                     SharedPreferences sharedPrefs =
+                             PreferenceManager.getDefaultSharedPreferences(mContext);
+                     final String lastFingerprint = sharedPrefs.getString(KEY_FINGERPRINT, null);
+-                    if (!Build.VERSION.INCREMENTAL.equals(lastFingerprint)) {
++                    if (!String.valueOf(Build.TIME).equals(lastFingerprint)) {
+                         logd(
+                                 "Build incremental version changed. old: "
+                                         + lastFingerprint
+                                         + " new: "
+-                                        + Build.VERSION.INCREMENTAL);
++                                        + String.valueOf(Build.TIME));
+                         clearCachedConfigForPackage(null);
+                         sharedPrefs
+                                 .edit()
+-                                .putString(KEY_FINGERPRINT, Build.VERSION.INCREMENTAL)
++                                .putString(KEY_FINGERPRINT, String.valueOf(Build.TIME))
+                                 .apply();
+                     }
+                     break;

@@ -1,0 +1,126 @@
+Subject: [PATCH] Let the list disappear behind the search bar
+
+On the main page, the list was cut off in a straight line below the search bar. Now it goes behind it, and is cut off
+where the bar hides it. Entries which get the focus from a keyboard stop below the bar.
+---
+diff --git a/res/drawable/homepage_app_bar_background.xml b/res/drawable/homepage_app_bar_background.xml
+new file mode 100644
+index 0000000..f50f1fe
+--- /dev/null
++++ b/res/drawable/homepage_app_bar_background.xml
+@@ -0,0 +1,7 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- Ends in the middle of the search bar, so that the list disappears behind it -->
++<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
++    <item android:bottom="@dimen/search_bar_overlap">
++        <color android:color="?android:attr/colorBackground"/>
++    </item>
++</layer-list>
+diff --git a/res/layout/settings_homepage_container.xml b/res/layout/settings_homepage_container.xml
+index 1d9d6fa..945d4e5 100644
+--- a/res/layout/settings_homepage_container.xml
++++ b/res/layout/settings_homepage_container.xml
+@@ -22,10 +22,13 @@
+     android:layout_width="match_parent"
+     android:layout_height="match_parent">
+ 
+-    <androidx.core.widget.NestedScrollView
++    <com.android.settings.widget.HomepageScrollView
+         android:id="@+id/main_content_scrollable_container"
+         android:layout_width="match_parent"
+         android:layout_height="match_parent"
++        android:layout_marginTop="@dimen/search_bar_overlap_negative"
++        android:paddingTop="@dimen/search_bar_overlap"
++        android:clipToPadding="false"
+         app:layout_behavior="com.android.settings.widget.HomepageAppBarScrollingViewBehavior">
+ 
+         <LinearLayout
+@@ -56,7 +59,7 @@
+                 android:animateLayoutChanges="true"/>
+ 
+         </LinearLayout>
+-    </androidx.core.widget.NestedScrollView>
++    </com.android.settings.widget.HomepageScrollView>
+ 
+     <com.google.android.material.appbar.AppBarLayout
+         android:id="@+id/app_bar"
+@@ -74,7 +77,7 @@
+             android:paddingBottom="@dimen/settingslib_expressive_space_extrasmall4"
+             android:paddingStart="?android:attr/listPreferredItemPaddingStart"
+             android:paddingEnd="?android:attr/listPreferredItemPaddingEnd"
+-            android:background="?android:attr/colorBackground">
++            android:background="@drawable/homepage_app_bar_background">
+ 
+             <include layout="@layout/search_bar"/>
+ 
+diff --git a/res/values/dimens.xml b/res/values/dimens.xml
+index af8c624..4459728 100644
+--- a/res/values/dimens.xml
++++ b/res/values/dimens.xml
+@@ -87,6 +87,9 @@
+     <dimen name="search_bar_title_padding_start">-4dp</dimen>
+     <dimen name="search_bar_title_padding_start_regular_two_pane">8dp</dimen>
+     <dimen name="search_bar_container_top_padding">8dp</dimen>
++    <!-- How far the list goes behind the search bar: half of the bar (72dp) and the space below it -->
++    <dimen name="search_bar_overlap">44dp</dimen>
++    <dimen name="search_bar_overlap_negative">-44dp</dimen>
+ 
+     <!-- Avatar -->
+     <dimen name="multiple_users_avatar_size">20dp</dimen>
+diff --git a/src/com/android/settings/homepage/SettingsHomepageActivity.java b/src/com/android/settings/homepage/SettingsHomepageActivity.java
+index 2da5db5..41d60cd 100644
+--- a/src/com/android/settings/homepage/SettingsHomepageActivity.java
++++ b/src/com/android/settings/homepage/SettingsHomepageActivity.java
+@@ -32,6 +32,7 @@ import android.content.pm.ActivityInfo;
+ import android.content.pm.PackageManager;
+ import android.content.pm.PackageManager.ApplicationInfoFlags;
+ import android.content.pm.UserInfo;
++import android.content.res.ColorStateList;
+ import android.content.res.Configuration;
+ import android.net.Uri;
+ import android.os.Bundle;
+@@ -441,7 +442,8 @@ public class SettingsHomepageActivity extends FragmentActivity implements
+         // Update content background.
+         findViewById(android.R.id.content).setBackgroundColor(color);
+         //Update search bar background
+-        findViewById(R.id.app_bar_container).setBackgroundColor(color);
++        findViewById(R.id.app_bar_container)
++                .setBackgroundTintList(ColorStateList.valueOf(color));
+     }
+ 
+     private void showSuggestionFragment(boolean scrollNeeded) {
+diff --git a/src/com/android/settings/widget/HomepageScrollView.java b/src/com/android/settings/widget/HomepageScrollView.java
+new file mode 100644
+index 0000000..5f9830d
+--- /dev/null
++++ b/src/com/android/settings/widget/HomepageScrollView.java
+@@ -0,0 +1,29 @@
++/*
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++package com.android.settings.widget;
++
++import android.content.Context;
++import android.graphics.Rect;
++import android.util.AttributeSet;
++
++import androidx.core.widget.NestedScrollView;
++
++/**
++ * The list of the main page. Its top padding is behind the search bar, so a focused entry has to
++ * stop below it.
++ */
++public class HomepageScrollView extends NestedScrollView {
++
++    public HomepageScrollView(Context context, AttributeSet attrs) {
++        super(context, attrs);
++    }
++
++    @Override
++    protected int computeScrollDeltaToGetChildRectOnScreen(Rect rect) {
++        Rect rectWithPadding = new Rect(rect);
++        rectWithPadding.top -= getPaddingTop();
++        return super.computeScrollDeltaToGetChildRectOnScreen(rectWithPadding);
++    }
++}

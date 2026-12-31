@@ -1,0 +1,54 @@
+//
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+
+package {
+    default_applicable_licenses: ["foxirom_appsource_license"],
+}
+
+// GPL because of gplayapi. Only this app: the setup wizard is another program and only talks to it.
+license {
+    name: "foxirom_appsource_license",
+    license_kinds: ["SPDX-license-identifier-GPL-3.0"],
+}
+
+// Downloads apps for the setup wizard, which checks and installs them. It has no special permissions on purpose.
+android_app {
+    name: "FoxiAppSource",
+    srcs: [
+        "src/**/*.java",
+        "src/**/*.kt",
+    ],
+    sdk_version: "current",
+    product_specific: true,
+    static_libs: ["foxirom-appsource-libraries"],
+    // The libraries use reflection
+    optimize: {
+        enabled: false,
+    },
+}
+
+// make-source.sh downloads them, see libraries.txt
+java_import {
+    name: "foxirom-appsource-libraries",
+    jars: [
+        "gplayapi.jar",
+        "kotlinx-coroutines.jar",
+        "kotlinx-serialization-core.jar",
+        "kotlinx-serialization-json.jar",
+        "okhttp-brotli.jar",
+        "okhttp-dnsoverhttps.jar",
+        "okhttp.jar",
+        "okio.jar",
+        "protobuf-javalite.jar",
+    ],
+    sdk_version: "current",
+}
+
+prebuilt_etc {
+    name: "foxirom-apps.xml",
+    src: "foxirom-apps.xml",
+    filename_from_src: true,
+    relative_install_path: "private",
+    product_specific: true,
+}

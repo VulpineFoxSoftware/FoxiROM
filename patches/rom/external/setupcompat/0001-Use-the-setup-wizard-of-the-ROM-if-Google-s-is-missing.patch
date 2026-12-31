@@ -1,0 +1,253 @@
+Subject: [PATCH] Use the setup wizard of the ROM if Google's is missing
+
+Also remembers if both are missing, instead of asking the system for every text and button.
+---
+diff --git a/partnerconfig/java/com/google/android/setupcompat/partnerconfig/PartnerConfigHelper.java b/partnerconfig/java/com/google/android/setupcompat/partnerconfig/PartnerConfigHelper.java
+index 1e229f6..e86e545 100644
+--- a/partnerconfig/java/com/google/android/setupcompat/partnerconfig/PartnerConfigHelper.java
++++ b/partnerconfig/java/com/google/android/setupcompat/partnerconfig/PartnerConfigHelper.java
+@@ -59,6 +59,12 @@ public class PartnerConfigHelper {
+ 
+   public static final String SUW_AUTHORITY = "com.google.android.setupwizard.partner";
+ 
++  /** The same, but from the setup wizard of the ROM. */
++  private static final String COMPAT_AUTHORITY = "compat." + SUW_AUTHORITY;
++
++  /** One of the two, empty if both are missing, null if nobody has looked yet. */
++  private static volatile String partnerAuthority = null;
++
+   @VisibleForTesting public static final String SUW_GET_PARTNER_CONFIG_METHOD = "getOverlayConfig";
+ 
+   @VisibleForTesting public static final String KEY_FALLBACK_CONFIG = "fallbackConfig";
+@@ -763,7 +769,7 @@ public class PartnerConfigHelper {
+             context
+                 .getContentResolver()
+                 .call(
+-                    getContentUri(),
++                    getContentUri(context),
+                     SUW_GET_PARTNER_CONFIG_METHOD,
+                     /* arg= */ null,
+                     /* extras= */ null);
+@@ -1049,7 +1055,7 @@ public class PartnerConfigHelper {
+             context
+                 .getContentResolver()
+                 .call(
+-                    getContentUri(),
++                    getContentUri(context),
+                     IS_SUW_DAY_NIGHT_ENABLED_METHOD,
+                     /* arg= */ null,
+                     /* extras= */ null);
+@@ -1072,7 +1078,7 @@ public class PartnerConfigHelper {
+             context
+                 .getContentResolver()
+                 .call(
+-                    getContentUri(),
++                    getContentUri(context),
+                     IS_EXTENDED_PARTNER_CONFIG_ENABLED_METHOD,
+                     /* arg= */ null,
+                     /* extras= */ null);
+@@ -1099,7 +1105,7 @@ public class PartnerConfigHelper {
+             context
+                 .getContentResolver()
+                 .call(
+-                    getContentUri(),
++                    getContentUri(context),
+                     IS_MATERIAL_YOU_STYLE_ENABLED_METHOD,
+                     /* arg= */ null,
+                     /* extras= */ null);
+@@ -1134,7 +1140,7 @@ public class PartnerConfigHelper {
+             context
+                 .getContentResolver()
+                 .call(
+-                    getContentUri(),
++                    getContentUri(context),
+                     GET_SUW_DEFAULT_THEME_STRING_METHOD,
+                     /* arg= */ null,
+                     /* extras= */ null);
+@@ -1158,7 +1164,7 @@ public class PartnerConfigHelper {
+             context
+                 .getContentResolver()
+                 .call(
+-                    getContentUri(),
++                    getContentUri(context),
+                     IS_DYNAMIC_COLOR_ENABLED_METHOD,
+                     /* arg= */ null,
+                     /* extras= */ null);
+@@ -1181,7 +1187,7 @@ public class PartnerConfigHelper {
+             context
+                 .getContentResolver()
+                 .call(
+-                    getContentUri(),
++                    getContentUri(context),
+                     IS_FULL_DYNAMIC_COLOR_ENABLED_METHOD,
+                     /* arg= */ null,
+                     /* extras= */ null);
+@@ -1204,7 +1210,7 @@ public class PartnerConfigHelper {
+             context
+                 .getContentResolver()
+                 .call(
+-                    getContentUri(),
++                    getContentUri(context),
+                     IS_EMBEDDED_ACTIVITY_ONE_PANE_ENABLED_METHOD,
+                     /* arg= */ null,
+                     /* extras= */ null);
+@@ -1228,7 +1234,7 @@ public class PartnerConfigHelper {
+             context
+                 .getContentResolver()
+                 .call(
+-                    getContentUri(),
++                    getContentUri(context),
+                     IS_NEUTRAL_BUTTON_STYLE_ENABLED_METHOD,
+                     /* arg= */ null,
+                     /* extras= */ null);
+@@ -1251,7 +1257,7 @@ public class PartnerConfigHelper {
+             context
+                 .getContentResolver()
+                 .call(
+-                    getContentUri(),
++                    getContentUri(context),
+                     IS_FONT_WEIGHT_ENABLED_METHOD,
+                     /* arg= */ null,
+                     /* extras= */ null);
+@@ -1277,7 +1283,7 @@ public class PartnerConfigHelper {
+             context
+                 .getContentResolver()
+                 .call(
+-                    getContentUri(),
++                    getContentUri(context),
+                     APPLY_GLIF_THEME_CONTROLLED_TRANSITION_METHOD,
+                     /* arg= */ null,
+                     /* extras= */ null);
+@@ -1300,7 +1306,7 @@ public class PartnerConfigHelper {
+             context
+                 .getContentResolver()
+                 .call(
+-                    getContentUri(),
++                    getContentUri(context),
+                     IS_FORCE_TWO_PANE_ENABLED_METHOD,
+                     /* arg= */ null,
+                     /* extras= */ null);
+@@ -1322,7 +1328,7 @@ public class PartnerConfigHelper {
+             context
+                 .getContentResolver()
+                 .call(
+-                    getContentUri(),
++                    getContentUri(context),
+                     IS_KEYBOARD_FOCUS_ENHANCEMENT_ENABLED_METHOD,
+                     /* arg= */ null,
+                     /* extras= */ null);
+@@ -1345,7 +1351,7 @@ public class PartnerConfigHelper {
+             context
+                 .getContentResolver()
+                 .call(
+-                    getContentUri(),
++                    getContentUri(context),
+                     IS_SUW_JOINED_UP_LOADING_ENABLED,
+                     /* arg= */ null,
+                     /* extras= */ null);
+@@ -1370,7 +1376,7 @@ public class PartnerConfigHelper {
+       oneTapBundle =
+           context
+               .getContentResolver()
+-              .call(getContentUri(), IS_ONE_TAP_ENABLED, /* arg= */ null, /* extras= */ null);
++              .call(getContentUri(context), IS_ONE_TAP_ENABLED, /* arg= */ null, /* extras= */ null);
+     } catch (IllegalArgumentException | SecurityException exception) {
+       Log.w(TAG, "SetupWizard One Tap status unknown; return as false.");
+       oneTapBundle = null;
+@@ -1395,7 +1401,7 @@ public class PartnerConfigHelper {
+               context
+                   .getContentResolver()
+                   .call(
+-                      getContentUri(),
++                      getContentUri(context),
+                       IS_GLIF_EXPRESSIVE_ENABLED,
+                       /* arg= */ null,
+                       /* extras= */ null);
+@@ -1459,7 +1465,7 @@ public class PartnerConfigHelper {
+       @NonNull Context context, @NonNull String flagName, @Nullable Bundle bundle) {
+     if (bundle == null || bundle.isEmpty()) {
+       try {
+-        return context.getContentResolver().call(getContentUri(), flagName, null, null);
++        return context.getContentResolver().call(getContentUri(context), flagName, null, null);
+       } catch (IllegalArgumentException | SecurityException exception) {
+         Log.w(TAG, flagName + " status is unknown; return as false.");
+         return null;
+@@ -1476,7 +1482,7 @@ public class PartnerConfigHelper {
+             context
+                 .getContentResolver()
+                 .call(
+-                    getContentUri(),
++                    getContentUri(context),
+                     IS_ENHANCED_SETUP_DESIGN_METRICS_ENABLED,
+                     /* arg= */ null,
+                     /* extras= */ null);
+@@ -1510,7 +1516,7 @@ public class PartnerConfigHelper {
+       bundle =
+           context
+               .getContentResolver()
+-              .call(getContentUri(), method, /* arg= */ null, /* extras= */ null);
++              .call(getContentUri(context), method, /* arg= */ null, /* extras= */ null);
+     } catch (IllegalArgumentException | SecurityException exception) {
+       Log.w(TAG, "Method " + method + " is unknown");
+       return false;
+@@ -1581,7 +1587,7 @@ public class PartnerConfigHelper {
+           context
+               .getContentResolver()
+               .call(
+-                  getContentUri(),
++                  getContentUri(context),
+                   CALL_METHOD_GET_SUW_SESSION_ID,
+                   /* arg= */ null,
+                   /* extras= */ null);
+@@ -1595,6 +1601,32 @@ public class PartnerConfigHelper {
+     return 0L;
+   }
+ 
++  /**
++   * Google's setup wizard, or the replacement of the ROM. The search is only done once: without this, each call to a
++   * missing provider asks the system again.
++   *
++   * @throws IllegalArgumentException if there is none, like {@link ContentResolver#call}
++   */
++  private static Uri getContentUri(Context context) {
++    String authority = partnerAuthority;
++    if (authority == null) {
++      PackageManager packageManager = context.getPackageManager();
++      if (packageManager.resolveContentProvider(SUW_AUTHORITY, /* flags= */ 0) != null) {
++        authority = SUW_AUTHORITY;
++      } else if (packageManager.resolveContentProvider(COMPAT_AUTHORITY, /* flags= */ 0) != null) {
++        authority = COMPAT_AUTHORITY;
++      } else {
++        authority = "";
++      }
++      Log.i(TAG, "Partner provider: " + (authority.isEmpty() ? "none" : authority));
++      partnerAuthority = authority;
++    }
++    if (authority.isEmpty()) {
++      throw new IllegalArgumentException("There is no partner provider");
++    }
++    return new Uri.Builder().scheme(ContentResolver.SCHEME_CONTENT).authority(authority).build();
++  }
++
+   @VisibleForTesting
+   static Uri getContentUri() {
+     return new Uri.Builder()
+@@ -1628,8 +1660,8 @@ public class PartnerConfigHelper {
+         unregisterContentObserver(context);
+       }
+ 
+-      Uri contentUri = getContentUri();
+       try {
++        Uri contentUri = getContentUri(context);
+         contentObserver =
+             new ContentObserver(null) {
+               @Override
+@@ -1642,7 +1674,7 @@ public class PartnerConfigHelper {
+             .getContentResolver()
+             .registerContentObserver(contentUri, /* notifyForDescendants= */ true, contentObserver);
+       } catch (SecurityException | NullPointerException | IllegalArgumentException e) {
+-        Log.w(TAG, "Failed to register content observer for " + contentUri + ": " + e);
++        Log.w(TAG, "Failed to register content observer: " + e);
+       }
+     }
+   }

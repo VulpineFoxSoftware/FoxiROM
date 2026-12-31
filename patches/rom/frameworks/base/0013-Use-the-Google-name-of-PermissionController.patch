@@ -1,0 +1,30 @@
+Subject: [PATCH] Use the Google name of PermissionController
+
+See packages/modules/Permission.
+---
+diff --git a/core/res/res/values/config.xml b/core/res/res/values/config.xml
+index a19202f..2ed0dec 100644
+--- a/core/res/res/values/config.xml
++++ b/core/res/res/values/config.xml
+@@ -5304,7 +5304,7 @@
+         a bugreport or incident report with EXPLICT-level sharing flags is going to be
+         shared, this app will be sent the PENDING_INCIDENT_REPORTS_CHANGED broadcast.
+     -->
+-    <string name="config_incidentReportApproverPackage" translatable="false">com.android.permissioncontroller</string>
++    <string name="config_incidentReportApproverPackage" translatable="false">com.google.android.permissioncontroller</string>
+ 
+     <!-- The package name for the system's content capture service.
+          This service must be trusted, as it can be activated without explicit consent of the user.
+diff --git a/data/etc/hiddenapi-package-whitelist.xml b/data/etc/hiddenapi-package-whitelist.xml
+index 98f5824..b7f4434 100644
+--- a/data/etc/hiddenapi-package-whitelist.xml
++++ b/data/etc/hiddenapi-package-whitelist.xml
+@@ -42,7 +42,7 @@ Do NOT include any apps that are updatable via Play Store!
+   <hidden-api-whitelisted-app package="com.android.launcher3" />
+   <hidden-api-whitelisted-app package="com.android.mtp" />
+   <hidden-api-whitelisted-app package="com.android.musicfx" />
+-  <hidden-api-whitelisted-app package="com.android.permissioncontroller" />
++  <hidden-api-whitelisted-app package="com.google.android.permissioncontroller" />
+   <hidden-api-whitelisted-app package="com.android.printservice.recommendation" />
+   <hidden-api-whitelisted-app package="com.android.printspooler" />
+   <hidden-api-whitelisted-app package="com.android.providers.blockednumber" />

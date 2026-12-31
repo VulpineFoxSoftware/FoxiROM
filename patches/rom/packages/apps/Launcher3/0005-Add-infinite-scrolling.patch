@@ -1,0 +1,430 @@
+Subject: [PATCH] Add infinite scrolling
+
+The first page comes after the last one again. An option in the home settings, only without the Google feed.
+---
+diff --git a/res/values/foxi_strings.xml b/res/values/foxi_strings.xml
+index 3da3f37..5df31b6 100644
+--- a/res/values/foxi_strings.xml
++++ b/res/values/foxi_strings.xml
+@@ -6,4 +6,6 @@
+     <string name="foxirom_icon_pack">Icon pack</string>
+     <string name="foxirom_icon_pack_default">System icons</string>
+     <string name="foxirom_icon_pack_none">No supported icon packs</string>
++    <string name="foxirom_infinite_scrolling">Infinite scrolling</string>
++    <string name="foxirom_infinite_scrolling_summary">Swipe to loop between the first and last pages</string>
+ </resources>
+diff --git a/res/xml/launcher_preferences.xml b/res/xml/launcher_preferences.xml
+index 015efe7..31aeb32 100644
+--- a/res/xml/launcher_preferences.xml
++++ b/res/xml/launcher_preferences.xml
+@@ -99,6 +99,12 @@
+         android:defaultValue="true"
+         android:persistent="true" />
+ 
++    <SwitchPreferenceCompat
++        android:defaultValue="false"
++        android:key="foxirom_infinite_scrolling"
++        android:summary="@string/foxirom_infinite_scrolling_summary"
++        android:title="@string/foxirom_infinite_scrolling" />
++
+     <SwitchPreferenceCompat
+         android:defaultValue="true"
+         android:key="pref_enable_minus_one"
+diff --git a/src/com/android/launcher3/LauncherPrefs.kt b/src/com/android/launcher3/LauncherPrefs.kt
+index c624c35..9f04352 100644
+--- a/src/com/android/launcher3/LauncherPrefs.kt
++++ b/src/com/android/launcher3/LauncherPrefs.kt
+@@ -362,6 +362,9 @@ constructor(@ApplicationContext private val encryptedContext: Context) {
+ 
+         @JvmField val SHOW_HOTSEAT_QSB = backedUpItem("pref_show_hotseat_qsb", false)
+ 
++        /** Never on together with the feed left of the first page, see SettingsActivity */
++        @JvmField val INFINITE_SCROLLING = backedUpItem("foxirom_infinite_scrolling", false)
++
+         @JvmStatic
+         fun isHotseatQsbEnabled(context: Context): Boolean {
+             return try {
+diff --git a/src/com/android/launcher3/PagedView.java b/src/com/android/launcher3/PagedView.java
+index 6e86220..d6fdf2d 100644
+--- a/src/com/android/launcher3/PagedView.java
++++ b/src/com/android/launcher3/PagedView.java
+@@ -108,6 +108,8 @@ public abstract class PagedView<T extends View & PageIndicator> extends ViewGrou
+ 
+     @ViewDebug.ExportedProperty(category = "launcher")
+     protected int mNextPage = INVALID_PAGE;
++    // Set while it scrolls from one edge to the page at the other one: 1 to the right, -1 to the left
++    private int mWrapDirection = 0;
+     protected int mMaxScroll;
+     protected int mMinScroll;
+     protected OverScroller mScroller;
+@@ -281,6 +283,7 @@ public abstract class PagedView<T extends View & PageIndicator> extends ViewGrou
+         // updating current page on the pass.
+         if (resetNextPage) {
+             mNextPage = INVALID_PAGE;
++            mWrapDirection = 0;
+             pageEndTransition();
+         }
+     }
+@@ -294,6 +297,7 @@ public abstract class PagedView<T extends View & PageIndicator> extends ViewGrou
+         // We need to clean up the next page here to avoid computeScrollHelper from
+         // updating current page on the pass.
+         mNextPage = INVALID_PAGE;
++        mWrapDirection = 0;
+         pageEndTransition();
+     }
+ 
+@@ -494,7 +498,8 @@ public abstract class PagedView<T extends View & PageIndicator> extends ViewGrou
+     }
+ 
+     protected void pageEndTransition() {
+-        if (mIsPageInTransition && !mIsBeingDragged && mScroller.isFinished()
++        // The last step of a loop comes one frame after the scroller has finished, see finishWrap()
++        if (mIsPageInTransition && !mIsBeingDragged && mScroller.isFinished() && mWrapDirection == 0
+                 && (!isShown() || (mEdgeGlowLeft.isFinished() && mEdgeGlowRight.isFinished()))) {
+             mIsPageInTransition = false;
+             onPageEndTransition();
+@@ -616,6 +621,7 @@ public abstract class PagedView<T extends View & PageIndicator> extends ViewGrou
+             mCurrentPage = validateNewPage(mNextPage);
+             mCurrentScrollOverPage = mCurrentPage;
+             mNextPage = INVALID_PAGE;
++            finishWrap();
+             notifyPageSwitchListener(prevPage);
+ 
+             // We don't want to trigger a page end moving unless the page has settled
+@@ -899,6 +905,46 @@ public abstract class PagedView<T extends View & PageIndicator> extends ViewGrou
+         }
+     }
+ 
++    /**
++     * Whether the first page comes after the last one again. The view then scrolls up to one page
++     * past its edges, and moves to the real position of that page when it stops.
++     */
++    protected boolean canWrap() {
++        return false;
++    }
++
++    /** The scroll distance between two pages. */
++    protected int getPageDistance() {
++        return Math.abs(getScrollForPage(getPanelCount()) - getScrollForPage(0));
++    }
++
++    /** The scroll distance until the same page comes again. */
++    protected int getWrapDistance() {
++        return computeMaxScroll() + getPageDistance();
++    }
++
++    /** Scrolls past the edge, to the page at the other one. */
++    private void snapAcrossEdge(boolean toPrevious, int velocity) {
++        int lastPage = getPageCount() - getPanelCount();
++        // In RTL the first page is the rightmost one
++        int direction = toPrevious == mIsRtl ? 1 : -1;
++        int newLoc = getScrollForPage(toPrevious ? 0 : lastPage) + direction * getPageDistance();
++        int delta = newLoc - mOrientationHandler.getPrimaryScroll(this);
++        int duration = Math.abs(velocity) < mMinFlingVelocity
++                ? getSnapAnimationDuration() : getFlingDuration(delta, velocity);
++        snapToPage(toPrevious ? lastPage : 0, delta, duration);
++        mWrapDirection = direction;
++    }
++
++    /** Moves to the real position of the page, which looks the same. */
++    private void finishWrap() {
++        if (mWrapDirection != 0) {
++            int distance = -mWrapDirection * getWrapDistance();
++            mWrapDirection = 0;
++            mOrientationHandler.setPrimary(this, VIEW_SCROLL_BY, distance);
++        }
++    }
++
+     public void setPageSpacing(int pageSpacing) {
+         mPageSpacing = pageSpacing;
+         requestLayout();
+@@ -1468,6 +1514,11 @@ public abstract class PagedView<T extends View & PageIndicator> extends ViewGrou
+                                 ? mCurrentPage : mCurrentPage + getPanelCount();
+                         runOnPageScrollsInitialized(
+                                 () -> snapToPageWithVelocity(finalPage, velocity));
++                    } else if (canWrap() && !returnToOriginalPage
++                            && (isSignificantMove || isFling)) {
++                        // Only the first and the last page are left, see above
++                        boolean toPrevious = isFling ? !isVelocityLeft : !isDeltaLeft;
++                        runOnPageScrollsInitialized(() -> snapAcrossEdge(toPrevious, velocity));
+                     } else {
+                         runOnPageScrollsInitialized(this::snapToDestination);
+                     }
+@@ -1709,6 +1760,17 @@ public abstract class PagedView<T extends View & PageIndicator> extends ViewGrou
+     }
+ 
+     protected void snapToDestination() {
++        if (canWrap()) {
++            int scroll = mOrientationHandler.getPrimaryScroll(this);
++            int halfPage = getPageDistance() / 2;
++            if (scroll < -halfPage) {
++                snapAcrossEdge(!mIsRtl, 0);
++                return;
++            } else if (scroll > computeMaxScroll() + halfPage) {
++                snapAcrossEdge(mIsRtl, 0);
++                return;
++            }
++        }
+         snapToPage(getDestinationPage(), getSnapAnimationDuration());
+     }
+ 
+@@ -1724,11 +1786,9 @@ public abstract class PagedView<T extends View & PageIndicator> extends ViewGrou
+ 
+     protected boolean snapToPageWithVelocity(int whichPage, int velocity) {
+         whichPage = validateNewPage(whichPage);
+-        int halfScreenSize = mOrientationHandler.getMeasuredSize(this) / 2;
+ 
+         final int newLoc = getScrollForPage(whichPage);
+         int delta = newLoc - mOrientationHandler.getPrimaryScroll(this);
+-        int duration = 0;
+ 
+         if (Math.abs(velocity) < mMinFlingVelocity) {
+             // If the velocity is low enough, then treat this more as an automatic page advance
+@@ -1736,6 +1796,12 @@ public abstract class PagedView<T extends View & PageIndicator> extends ViewGrou
+             return snapToPage(whichPage, getSnapAnimationDuration());
+         }
+ 
++        return snapToPage(whichPage, delta, getFlingDuration(delta, velocity));
++    }
++
++    private int getFlingDuration(int delta, int velocity) {
++        int halfScreenSize = mOrientationHandler.getMeasuredSize(this) / 2;
++
+         // Here we compute a "distance" that will be used in the computation of the overall
+         // snap duration. This is a function of the actual distance that needs to be traveled;
+         // we keep this value close to half screen size in order to reduce the variance in snap
+@@ -1750,9 +1816,7 @@ public abstract class PagedView<T extends View & PageIndicator> extends ViewGrou
+         // we want the page's snap velocity to approximately match the velocity at which the
+         // user flings, so we scale the duration by a value near to the derivative of the scroll
+         // interpolator at zero, ie. 5. We use 4 to make it a little slower.
+-        duration = 4 * Math.round(1000 * Math.abs(distance / velocity));
+-
+-        return snapToPage(whichPage, delta, duration);
++        return 4 * Math.round(1000 * Math.abs(distance / velocity));
+     }
+ 
+     protected int getSnapAnimationDuration() {
+@@ -1797,6 +1861,7 @@ public abstract class PagedView<T extends View & PageIndicator> extends ViewGrou
+         whichPage = validateNewPage(whichPage);
+ 
+         mNextPage = whichPage;
++        mWrapDirection = 0;
+ 
+         awakenScrollBars(duration);
+         if (immediate) {
+@@ -1827,18 +1892,32 @@ public abstract class PagedView<T extends View & PageIndicator> extends ViewGrou
+     }
+ 
+     public boolean scrollLeft() {
++        if (mWrapDirection != 0) {
++            setCurrentPage(getNextPage());
++        }
+         if (getNextPage() > 0) {
+             snapToPage(getNextPage() - getPanelCount());
+             return true;
+         }
++        if (canWrap()) {
++            snapAcrossEdge(true, 0);
++            return true;
++        }
+         return mAllowOverScroll;
+     }
+ 
+     public boolean scrollRight() {
+-        if (getNextPage() < getChildCount() - 1) {
++        if (mWrapDirection != 0) {
++            setCurrentPage(getNextPage());
++        }
++        if (getNextPage() < getChildCount() - getPanelCount()) {
+             snapToPage(getNextPage() + getPanelCount());
+             return true;
+         }
++        if (canWrap()) {
++            snapAcrossEdge(false, 0);
++            return true;
++        }
+         return mAllowOverScroll;
+     }
+ 
+diff --git a/src/com/android/launcher3/Workspace.java b/src/com/android/launcher3/Workspace.java
+index 6e41705..5ec8c60 100644
+--- a/src/com/android/launcher3/Workspace.java
++++ b/src/com/android/launcher3/Workspace.java
+@@ -65,6 +65,7 @@ import android.content.ClipDescription;
+ import android.content.Context;
+ import android.content.Intent;
+ import android.content.res.Resources;
++import android.graphics.Canvas;
+ import android.graphics.Point;
+ import android.graphics.PointF;
+ import android.graphics.Rect;
+@@ -1352,11 +1353,17 @@ public class Workspace<T extends View & PageIndicator> extends PagedView<T>
+             | TYPE_FOLDER);
+ 
+         super.onPageBeginTransition();
++        updateMinAndMaxScrollX();
+         updateChildrenLayersEnabled();
+     }
+ 
+     protected void onPageEndTransition() {
+         super.onPageEndTransition();
++        updateMinAndMaxScrollX();
++        if (getScrollX() < mMinScroll || getScrollX() > mMaxScroll) {
++            // Something stopped it while it was past the edge
++            updateCurrentPageScroll();
++        }
+         updateChildrenLayersEnabled();
+ 
+         if (mDragController.isDragging()) {
+@@ -1377,6 +1384,74 @@ public class Workspace<T extends View & PageIndicator> extends PagedView<T>
+         mLauncher.onPageEndTransition();
+     }
+ 
++    /** With infinite scrolling, unless the user moves an icon or isn't on the home screen. */
++    @Override
++    protected boolean canWrap() {
++        return getPageCount() > getPanelCount() && !workspaceInModalState()
++                && !mDragController.isDragging()
++                && LauncherPrefs.INFINITE_SCROLLING.get(getContext());
++    }
++
++    @Override
++    protected void updateMinAndMaxScrollX() {
++        super.updateMinAndMaxScrollX();
++        if (isPageInTransition() && canWrap()) {
++            mMinScroll -= getPageDistance();
++            mMaxScroll += getPageDistance();
++        }
++    }
++
++    /**
++     * Past an edge, the pages of the other edge are shown next to it. Returns how far this page is
++     * away from its real position then, or 0.
++     */
++    private int getWrapOffset(int page) {
++        int scroll = getScrollX();
++        int maxScroll = computeMaxScroll();
++        if (scroll < 0 && getScrollForPage(page) == maxScroll) {
++            return -getWrapDistance();
++        } else if (scroll > maxScroll && getScrollForPage(page) == 0) {
++            return getWrapDistance();
++        }
++        return 0;
++    }
++
++    @Override
++    protected void dispatchDraw(Canvas canvas) {
++        super.dispatchDraw(canvas);
++        for (int i = 0; i < getChildCount(); i++) {
++            int offset = getWrapOffset(i);
++            if (offset != 0) {
++                canvas.save();
++                canvas.translate(offset, 0);
++                drawChild(canvas, getChildAt(i), getDrawingTime());
++                canvas.restore();
++            }
++        }
++    }
++
++    @Override
++    protected float getScrollProgress(int screenCenter, View v, int page) {
++        return super.getScrollProgress(screenCenter - getWrapOffset(page), v, page);
++    }
++
++    /**
++     * The scroll position for the wallpaper. Past an edge it moves back to the other end of the
++     * wallpaper, so that it is already there when the page is.
++     */
++    public int getWallpaperScroll() {
++        int scroll = getScrollX();
++        int maxScroll = computeMaxScroll();
++        if (getPageDistance() == 0) {
++            return scroll;
++        } else if (scroll < 0) {
++            return -scroll * maxScroll / getPageDistance();
++        } else if (scroll > maxScroll) {
++            return maxScroll - (scroll - maxScroll) * maxScroll / getPageDistance();
++        }
++        return scroll;
++    }
++
+     public void setLauncherOverlay(LauncherOverlayTouchProxy overlay) {
+         final EdgeEffectCompat newEffect;
+         if (overlay == null) {
+@@ -1429,7 +1504,9 @@ public class Workspace<T extends View & PageIndicator> extends PagedView<T>
+ 
+     public void showPageIndicatorAtCurrentScroll() {
+         if (mPageIndicator != null) {
+-            mPageIndicator.setScroll(getScrollX(), computeMaxScroll());
++            int maxScroll = computeMaxScroll();
++            mPageIndicator.setScroll(
++                    Utilities.boundToRange(getScrollX(), 0, maxScroll), maxScroll);
+         }
+     }
+ 
+diff --git a/src/com/android/launcher3/settings/SettingsActivity.java b/src/com/android/launcher3/settings/SettingsActivity.java
+index fdcdfda..b416a2f 100644
+--- a/src/com/android/launcher3/settings/SettingsActivity.java
++++ b/src/com/android/launcher3/settings/SettingsActivity.java
+@@ -55,6 +55,7 @@ import androidx.preference.PreferenceFragmentCompat.OnPreferenceStartScreenCallb
+ import androidx.preference.PreferenceGroup;
+ import androidx.preference.PreferenceGroup.PreferencePositionCallback;
+ import androidx.preference.PreferenceScreen;
++import androidx.preference.TwoStatePreference;
+ import androidx.recyclerview.widget.RecyclerView;
+ 
+ import com.android.launcher3.BuildConfig;
+@@ -96,6 +97,7 @@ public class SettingsActivity extends FragmentActivity
+     public static final String SAVE_HIGHLIGHTED_KEY = "android:preference_highlighted";
+ 
+     private static final String KEY_MINUS_ONE = "pref_enable_minus_one";
++    private static final String KEY_INFINITE_SCROLLING = "foxirom_infinite_scrolling";
+     private static final String SEARCH_PACKAGE = "com.google.android.googlequicksearchbox";
+     public static final String KEY_TRUST_APPS = "pref_trust_apps";
+ 
+@@ -366,7 +368,11 @@ public class SettingsActivity extends FragmentActivity
+                             }
+                     );
+                     return !info.isLargeScreen(info.realBounds);
++                case KEY_INFINITE_SCROLLING:
++                    turnsOff(preference, KEY_MINUS_ONE);
++                    return true;
+                 case KEY_MINUS_ONE:
++                    turnsOff(preference, KEY_INFINITE_SCROLLING);
+                     return launcherApps != null &&
+                             launcherApps.isPackageEnabled(SEARCH_PACKAGE, myUserHandle());
+                 case KEY_SUGGESTIONS:
+@@ -389,6 +395,20 @@ public class SettingsActivity extends FragmentActivity
+             return true;
+         }
+ 
++        /** Only one of the two switches can be on. The other one isn't always in the list. */
++        private void turnsOff(Preference preference, String otherKey) {
++            preference.setOnPreferenceChangeListener((pref, newValue) -> {
++                if ((boolean) newValue) {
++                    getPreferenceManager().getSharedPreferences().edit()
++                            .putBoolean(otherKey, false).apply();
++                    if (findPreference(otherKey) instanceof TwoStatePreference other) {
++                        other.setChecked(false);
++                    }
++                }
++                return true;
++            });
++        }
++
+         @Override
+         public void onResume() {
+             super.onResume();
+diff --git a/src/com/android/launcher3/util/WallpaperOffsetInterpolator.java b/src/com/android/launcher3/util/WallpaperOffsetInterpolator.java
+index 22e434f..130356c 100644
+--- a/src/com/android/launcher3/util/WallpaperOffsetInterpolator.java
++++ b/src/com/android/launcher3/util/WallpaperOffsetInterpolator.java
+@@ -167,7 +167,7 @@ public class WallpaperOffsetInterpolator {
+ 
+     public void syncWithScroll() {
+         int numScreens = getNumScrollableScreensExcludingEmpty();
+-        wallpaperOffsetForScroll(mWorkspace.getScrollX(), numScreens, sTempInt);
++        wallpaperOffsetForScroll(mWorkspace.getWallpaperScroll(), numScreens, sTempInt);
+         Message msg = Message.obtain(mHandler, MSG_UPDATE_OFFSET, sTempInt[0], sTempInt[1],
+                 mWindowToken);
+         if (numScreens != mNumScreens) {

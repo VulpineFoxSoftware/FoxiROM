@@ -1,0 +1,576 @@
+Subject: [PATCH] Add a search field to the optional apps
+
+It finds the name of an app and what it is for. When the list is scrolled, it stays next to the back button.
+---
+diff --git a/app/src/main/java/org/foxirom/setupwizard/ComponentsActivity.kt b/app/src/main/java/org/foxirom/setupwizard/ComponentsActivity.kt
+index d9e003b..4daa5c6 100644
+--- a/app/src/main/java/org/foxirom/setupwizard/ComponentsActivity.kt
++++ b/app/src/main/java/org/foxirom/setupwizard/ComponentsActivity.kt
+@@ -16,14 +16,17 @@ import android.text.format.Formatter
+ import android.util.Log
+ import android.view.WindowManager
+ import android.widget.Toast
++import androidx.activity.OnBackPressedCallback
+ import androidx.activity.result.contract.ActivityResultContracts
+ import com.google.android.material.dialog.MaterialAlertDialogBuilder
+ import com.google.android.setupcompat.util.ResultCodes.RESULT_SKIP
++import com.google.android.setupdesign.GlifRecyclerLayout
+ import com.google.android.setupdesign.items.Item
+ import com.google.android.setupdesign.items.ItemGroup
+ import com.google.android.setupdesign.items.SectionItem
+ import com.google.android.setupdesign.items.SwitchItem
+ import java.io.IOException
++import java.text.Normalizer
+ import java.util.concurrent.Executors
+ import java.util.concurrent.atomic.AtomicBoolean
+ import org.foxirom.apkbundle.ApkBundle
+@@ -49,6 +52,11 @@ class ComponentsActivity : BaseSetupWizardActivity() {
+     private val iconSwitch = SwitchItem()
+     /** The downloaded ones, by [Component.id]. */
+     private val icons = mutableMapOf<String, Drawable>()
++    private val noResults = Item()
++    private var hasMissingIcons = false
++    /** What the user searches, an app has to contain all of these. */
++    private var words = emptyList<String>()
++    private var searchBar: SearchBar? = null
+ 
+     /** The servers learn something about the user, so this needs a yes. It can be changed at any time. */
+     private var canLoadIcons
+@@ -83,9 +91,24 @@ class ComponentsActivity : BaseSetupWizardActivity() {
+             }
+         (itemAdapter.rootItemHierarchy as ItemGroup).apply {
+             addChild(apps)
++            addChild(noResults)
+             addChild(privacy)
+         }
++        noResults.title = getText(R.string.foxirom_component_search_empty)
++        noResults.isVisible = false
+         setDescriptionText(getText(R.string.foxirom_components_description))
++        (glifLayout as? GlifRecyclerLayout)?.let {
++            val stopSearch =
++                object : OnBackPressedCallback(false) {
++                    override fun handleOnBackPressed() {
++                        searchBar?.stop()
++                    }
++                }
++            onBackPressedDispatcher.addCallback(this, stopSearch)
++            val bar = SearchBar(findViewById(android.R.id.content), it, ::search) { stopSearch.isEnabled = it }
++            searchBar = bar
++            savedInstanceState?.getString(KEY_SEARCH)?.takeIf(String::isNotEmpty)?.let { text -> bar.text = text }
++        }
+         itemAdapter.setOnItemSelectedListener { item ->
+             if (item is SwitchItem) {
+                 item.isChecked = !item.isChecked
+@@ -103,8 +126,27 @@ class ComponentsActivity : BaseSetupWizardActivity() {
+     override fun onSaveInstanceState(outState: Bundle) {
+         super.onSaveInstanceState(outState)
+         outState.putString(KEY_FILE_FOR, fileFor)
++        outState.putString(KEY_SEARCH, searchBar?.text)
++    }
++
++    private fun search(text: String) {
++        words = text.simplify().split(' ').filter(String::isNotEmpty)
++        filter()
+     }
+ 
++    /** Shows only what the user searches. */
++    private fun filter() {
++        val found = rows.values.count { it.filter(words) }
++        noResults.isVisible = found == 0 && words.isNotEmpty()
++        iconSwitch.isVisible = hasMissingIcons && words.isEmpty()
++        // The first and the last row have round corners
++        itemAdapter.notifyItemRangeChanged(0, itemAdapter.itemCount)
++    }
++
++    /** Without accents and upper case letters. */
++    private fun String.simplify(): String =
++        Normalizer.normalize(this, Normalizer.Form.NFD).replace(ACCENTS, "").lowercase()
++
+     override fun onResume() {
+         super.onResume()
+         if (!isBusy) {
+@@ -139,7 +181,8 @@ class ComponentsActivity : BaseSetupWizardActivity() {
+             onUiThread {
+                 setBusy(false)
+                 loaded.forEach { rows.getOrPut(it.id, ::Row).show(it) }
+-                iconSwitch.isVisible = loaded.any { it.canLoadIcon }
++                hasMissingIcons = loaded.any { it.canLoadIcon }
++                filter()
+                 iconSwitch.isEnabled = true
+                 loadIcons(loaded)
+                 if (isInWizard && !hasAskedForInternet && !isOnline() && loaded.any { it.isRemote }) {
+@@ -384,6 +427,9 @@ class ComponentsActivity : BaseSetupWizardActivity() {
+         private val switch = SwitchItem()
+         val action = Item()
+         var onAction: (() -> Unit)? = null
++        private var hasAction = false
++        /** The name and what it is for, see [simplify]. */
++        private var text = ""
+ 
+         init {
+             switch.setLayoutResource(R.layout.setup_items_switch)
+@@ -394,6 +440,7 @@ class ComponentsActivity : BaseSetupWizardActivity() {
+ 
+         fun show(component: Component) {
+             switch.title = component.label
++            text = "${component.label} ${component.summary?.let(::getText) ?: ""}".simplify()
+             showIcon(icons[component.id].takeIf { component.canLoadIcon } ?: component.icon)
+             switch.summary =
+                 if (component.isRemote && !component.isInstalled) {
+@@ -412,21 +459,31 @@ class ComponentsActivity : BaseSetupWizardActivity() {
+             action.title = getString(R.string.foxirom_component_update, component.label)
+             action.summary = component.update
+             action.isEnabled = true
+-            action.isVisible = component.update != null
++            hasAction = component.update != null
++            action.isVisible = hasAction && switch.isVisible
+             onAction = { install(component, null) }
+         }
+ 
++        /** Returns if it is shown. */
++        fun filter(words: List<String>): Boolean {
++            val isShown = words.all { it in text }
++            switch.isVisible = isShown
++            action.isVisible = isShown && hasAction
++            return isShown
++        }
++
+         fun showIcon(icon: Drawable) {
+             switch.icon = icon
+         }
+ 
+         fun showProgress(text: String) {
+             switch.summary = getString(R.string.foxirom_component_downloading, text)
+-            if (!action.isVisible) {
++            if (!hasAction) {
+                 action.title = getText(R.string.cancel)
+                 action.summary = null
+                 action.isEnabled = true
+-                action.isVisible = true
++                hasAction = true
++                action.isVisible = switch.isVisible
+                 onAction = {
+                     isCancelled.set(true)
+                     action.isEnabled = false
+@@ -450,6 +507,8 @@ class ComponentsActivity : BaseSetupWizardActivity() {
+         private const val TAG = "ComponentsActivity"
+         private const val KEY_ICONS = "download_icons"
+         private const val KEY_FILE_FOR = "file_for"
++        private const val KEY_SEARCH = "search"
++        private val ACCENTS = Regex("\\p{Mn}+")
+         private const val APK_TYPE = "application/vnd.android.package-archive"
+         private const val ACTION_SETUP_NETWORK = "android.settings.NETWORK_PROVIDER_SETUP"
+ 
+diff --git a/app/src/main/java/org/foxirom/setupwizard/SearchBar.kt b/app/src/main/java/org/foxirom/setupwizard/SearchBar.kt
+new file mode 100644
+index 0000000..b1a005b
+--- /dev/null
++++ b/app/src/main/java/org/foxirom/setupwizard/SearchBar.kt
+@@ -0,0 +1,267 @@
++/*
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++package org.foxirom.setupwizard
++
++import android.animation.ValueAnimator
++import android.graphics.Canvas
++import android.graphics.LinearGradient
++import android.graphics.Paint
++import android.graphics.Rect
++import android.graphics.Shader
++import android.view.LayoutInflater
++import android.view.View
++import android.view.ViewGroup
++import android.view.WindowInsets
++import android.widget.EdgeEffect
++import android.widget.EditText
++import android.widget.FrameLayout
++import androidx.core.graphics.withTranslation
++import androidx.core.view.isInvisible
++import androidx.core.view.isVisible
++import androidx.core.view.updateLayoutParams
++import androidx.core.widget.doAfterTextChanged
++import androidx.recyclerview.widget.RecyclerView
++import com.google.android.setupdesign.GlifRecyclerLayout
++import com.google.android.setupdesign.R as SudR
++import com.google.android.setupdesign.view.HeaderRecyclerView
++import kotlin.math.max
++import kotlin.math.roundToInt
++import org.lineageos.setupwizard.R
++
++/**
++ * The search field of a page with a list. It starts below the description and moves with the list. Before it gets to
++ * the back button it becomes narrower, and then stays next to it. It is also there while the user searches, and the
++ * header is hidden, because the keyboard needs a lot of space.
++ *
++ * @param content the whole window. The field isn't a part of the list, because it stays when the list goes on.
++ */
++class SearchBar(
++    private val content: FrameLayout,
++    layout: GlifRecyclerLayout,
++    private val onSearch: (String) -> Unit,
++    private val onSearchingChanged: (Boolean) -> Unit,
++) {
++    private val list = layout.recyclerView
++    private val header = layout.findManagedViewById<ViewGroup>(SudR.id.sud_layout_header)
++    /** On wide screens it is next to the list. */
++    private val isHeaderInList = (list as? HeaderRecyclerView)?.header != null
++    private val backButton = layout.findManagedViewById<View>(SudR.id.sud_floating_back_button)
++    private val hiddenViews =
++        listOf(SudR.id.sud_layout_icon_container, SudR.id.suc_layout_title, SudR.id.sud_layout_subtitle)
++            .mapNotNull { header.findViewById<View>(it) }
++
++    private val bar: View
++    private val input: EditText
++    /** Keeps the place of the bar in the header. It has no parent while the header is far above the screen. */
++    private val space: View
++
++    private val spaceTop: Int
++    private val density = content.resources.displayMetrics.density
++    private val gap = 8 * density
++    /** The bar changes its width while it moves this far, and then touches the height of the back button. */
++    private val distance = 40 * density
++    /** The header disappears earlier, so that the text doesn't get behind the back button. */
++    private val coverDistance = 72 * density
++
++    private val place = Rect()
++    private val oldPlace = Rect()
++    /** The place of [space] when it was last on the screen. */
++    private val lastFull = Rect()
++    private var move: ValueAnimator? = null
++    /** 0: the full width, 1: next to the back button. */
++    private var progress = 0f
++    /** 0: the header is visible, 1: it is hidden above the bar. */
++    private var cover = 0f
++    /** The bar is at its place in the header and moves with the list. */
++    private var isInHeader = false
++    private var topEdge: EdgeEffect? = null
++
++    var isSearching = false
++        private set
++
++    var text: String
++        get() = input.text.toString()
++        set(value) = input.setText(value)
++
++    init {
++        val inflater = LayoutInflater.from(content.context)
++        space = inflater.inflate(R.layout.foxirom_components_search_space, header, false)
++        header.addView(space)
++        spaceTop = (space.layoutParams as ViewGroup.MarginLayoutParams).topMargin
++        bar = inflater.inflate(R.layout.foxirom_components_search, content, false)
++        bar.isInvisible = true
++        content.addView(bar)
++        input = bar.requireViewById(R.id.foxirom_search)
++        val clear = bar.requireViewById<View>(R.id.foxirom_search_clear)
++
++        // While the user types, animations of so many rows only disturb
++        list.itemAnimator = null
++        list.addItemDecoration(Cover(layout.backgroundBaseColor?.defaultColor ?: 0))
++        list.edgeEffectFactory =
++            object : RecyclerView.EdgeEffectFactory() {
++                override fun createEdgeEffect(view: RecyclerView, direction: Int) =
++                    super.createEdgeEffect(view, direction).also { if (direction == DIRECTION_TOP) topEdge = it }
++            }
++        list.addOnScrollListener(
++            object : RecyclerView.OnScrollListener() {
++                override fun onScrolled(view: RecyclerView, dx: Int, dy: Int) = update()
++
++                override fun onScrollStateChanged(view: RecyclerView, state: Int) {
++                    if (state == RecyclerView.SCROLL_STATE_DRAGGING && input.hasFocus()) hideKeyboard()
++                }
++            }
++        )
++        val onLayout = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> bar.post(::update) }
++        listOfNotNull(list, header, space, backButton).forEach { it.addOnLayoutChangeListener(onLayout) }
++
++        // Also without this, a touch would go to the row behind it
++        bar.setOnClickListener {
++            input.requestFocus()
++            input.windowInsetsController?.show(WindowInsets.Type.ime())
++        }
++        input.setOnFocusChangeListener { _, _ -> updateSearching() }
++        input.setOnEditorActionListener { _, _, _ ->
++            hideKeyboard()
++            true
++        }
++        input.doAfterTextChanged {
++            clear.isInvisible = it.isNullOrEmpty()
++            updateSearching()
++            onSearch(text)
++        }
++        clear.setOnClickListener { stop() }
++    }
++
++    fun stop() {
++        input.text.clear()
++        hideKeyboard()
++    }
++
++    private fun hideKeyboard() {
++        input.windowInsetsController?.hide(WindowInsets.Type.ime())
++        if (input.text.isEmpty()) input.clearFocus()
++    }
++
++    private fun updateSearching() {
++        val searching = input.hasFocus() || input.text.isNotEmpty()
++        if (searching == isSearching) return
++        isSearching = searching
++        hiddenViews.forEach { it.isVisible = !searching }
++        space.updateLayoutParams<ViewGroup.MarginLayoutParams> { topMargin = if (searching) 0 else spaceTop }
++        // The first results, or the header again
++        list.scrollToPosition(0)
++        if (!place.isEmpty) moveFrom(place)
++        onSearchingChanged(searching)
++    }
++
++    /** The header changes at once, but the bar moves to its new place. */
++    private fun moveFrom(start: Rect) {
++        oldPlace.set(start)
++        move?.cancel()
++        move =
++            ValueAnimator.ofFloat(1f, 0f).apply {
++                duration = 200
++                addUpdateListener { update() }
++                start()
++            }
++    }
++
++    private fun update() {
++        if (!content.isLaidOut || bar.height == 0) return
++        val full = if (space.isAttachedToWindow) space.place() else null
++        val target = Rect()
++        if (backButton == null || !backButton.isShown) {
++            progress = 0f
++            cover = 0f
++            target.set(full ?: return)
++        } else {
++            val back = backButton.place()
++            val pinnedTop = back.centerY() - bar.height / 2
++            if (isSearching || full == null) {
++                progress = 1f
++                cover = 1f
++            } else {
++                val above = full.top - back.bottom
++                progress = (1 - above / distance).coerceIn(0f, 1f)
++                cover = (1 - (above - gap) / coverDistance).coerceIn(0f, 1f)
++            }
++            val sides = full ?: lastFull
++            if (sides.isEmpty) return
++            val left = sides.left
++            val right = sides.right
++            val isRtl = content.layoutDirection == View.LAYOUT_DIRECTION_RTL
++            target.top = if (isSearching || full == null) pinnedTop else max(full.top, pinnedTop)
++            target.left = if (isRtl) left else mix(left.toFloat(), back.right + gap, progress)
++            target.right = if (isRtl) mix(right.toFloat(), back.left - gap, progress) else right
++        }
++        if (full != null) lastFull.set(full)
++        isInHeader = isHeaderInList && !isSearching && target.top == full?.top && move?.isRunning != true
++
++        val rest = move?.takeIf { it.isRunning }?.animatedValue as Float? ?: 0f
++        place.set(
++            mix(target.left.toFloat(), oldPlace.left.toFloat(), rest),
++            mix(target.top.toFloat(), oldPlace.top.toFloat(), rest),
++            mix(target.right.toFloat(), oldPlace.right.toFloat(), rest),
++            0,
++        )
++        place.bottom = place.top + bar.height
++        bar.translationX = place.left.toFloat()
++        bar.translationY = place.top.toFloat()
++        if (bar.layoutParams.width != place.width()) {
++            bar.layoutParams = bar.layoutParams.apply { width = place.width() }
++        }
++        bar.isInvisible = false
++        list.invalidate()
++    }
++
++    private fun View.place(): Rect {
++        val position = IntArray(2)
++        getLocationInWindow(position)
++        val origin = IntArray(2)
++        content.getLocationInWindow(origin)
++        val left = position[0] - origin[0]
++        val top = position[1] - origin[1]
++        return Rect(left, top, left + width, top + height)
++    }
++
++    private fun mix(from: Float, to: Float, amount: Float) = (from + (to - from) * amount).roundToInt()
++
++    /**
++     * Lets the rows disappear behind the bar, and not come out above it again. It also draws the bar while the list is
++     * stretched at the top: Android stretches everything which the list draws, but not a view above it.
++     */
++    private inner class Cover(private val color: Int) : RecyclerView.ItemDecoration() {
++        private val paint = Paint()
++        private val fade = Paint()
++        private var fadeTop = Float.NaN
++
++        override fun onDrawOver(canvas: Canvas, parent: RecyclerView, state: RecyclerView.State) {
++            val origin = parent.place()
++            if (cover > 0f && isHeaderInList) drawCover(canvas, parent.width.toFloat(), origin.top.toFloat())
++            val isStretched = isInHeader && topEdge?.isFinished == false
++            // It still gets the touches
++            bar.alpha = if (isStretched) 0f else 1f
++            if (isStretched) {
++                canvas.withTranslation(place.left - origin.left.toFloat(), place.top - origin.top.toFloat()) {
++                    bar.draw(this)
++                }
++            }
++        }
++
++        private fun drawCover(canvas: Canvas, width: Float, offset: Float) {
++            val middle = place.exactCenterY() - offset
++            val bottom = place.bottom - offset
++            if (fadeTop != middle) {
++                fadeTop = middle
++                fade.shader = LinearGradient(0f, middle, 0f, bottom, color, color and 0xffffff, Shader.TileMode.CLAMP)
++            }
++            paint.color = color
++            paint.alpha = (cover * 255).roundToInt()
++            fade.alpha = paint.alpha
++            canvas.drawRect(0f, -offset, width, middle, paint)
++            canvas.drawRect(0f, middle, width, bottom, fade)
++        }
++    }
++}
+diff --git a/app/src/main/res/drawable/foxirom_ic_clear.xml b/app/src/main/res/drawable/foxirom_ic_clear.xml
+new file mode 100644
+index 0000000..f867ae2
+--- /dev/null
++++ b/app/src/main/res/drawable/foxirom_ic_clear.xml
+@@ -0,0 +1,16 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++     SPDX-License-Identifier: Apache-2.0
++-->
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:tint="?android:attr/colorControlNormal"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:strokeColor="@android:color/white"
++        android:strokeLineCap="round"
++        android:strokeWidth="2"
++        android:pathData="M6,6l12,12M18,6l-12,12" />
++</vector>
+diff --git a/app/src/main/res/drawable/foxirom_ic_search.xml b/app/src/main/res/drawable/foxirom_ic_search.xml
+new file mode 100644
+index 0000000..084bd94
+--- /dev/null
++++ b/app/src/main/res/drawable/foxirom_ic_search.xml
+@@ -0,0 +1,16 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++     SPDX-License-Identifier: Apache-2.0
++-->
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:tint="?android:attr/colorControlNormal"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:strokeColor="@android:color/white"
++        android:strokeLineCap="round"
++        android:strokeWidth="2"
++        android:pathData="M4,10a6,6 0,1 0,12 0a6,6 0,1 0,-12 0M14.5,14.5l5.5,5.5" />
++</vector>
+diff --git a/app/src/main/res/drawable/foxirom_search_background.xml b/app/src/main/res/drawable/foxirom_search_background.xml
+new file mode 100644
+index 0000000..67940f1
+--- /dev/null
++++ b/app/src/main/res/drawable/foxirom_search_background.xml
+@@ -0,0 +1,8 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++     SPDX-License-Identifier: Apache-2.0
++-->
++<shape xmlns:android="http://schemas.android.com/apk/res/android">
++    <solid android:color="?attr/colorSurfaceBright" />
++    <corners android:radius="28dp" />
++</shape>
+diff --git a/app/src/main/res/layout/foxirom_components_search.xml b/app/src/main/res/layout/foxirom_components_search.xml
+new file mode 100644
+index 0000000..401dc87
+--- /dev/null
++++ b/app/src/main/res/layout/foxirom_components_search.xml
+@@ -0,0 +1,44 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++     SPDX-License-Identifier: Apache-2.0
++-->
++<!-- SearchBar sets its place and width. It can take the focus, so that the keyboard doesn't open with the page -->
++<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
++    android:layout_width="match_parent"
++    android:layout_height="56dp"
++    android:background="@drawable/foxirom_search_background"
++    android:focusableInTouchMode="true"
++    android:gravity="center_vertical"
++    android:orientation="horizontal"
++    android:paddingStart="16dp"
++    android:paddingEnd="4dp">
++
++    <ImageView
++        android:layout_width="24dp"
++        android:layout_height="24dp"
++        android:importantForAccessibility="no"
++        android:src="@drawable/foxirom_ic_search" />
++
++    <EditText
++        android:id="@+id/foxirom_search"
++        android:layout_width="0dp"
++        android:layout_height="wrap_content"
++        android:layout_marginStart="16dp"
++        android:layout_weight="1"
++        android:background="@null"
++        android:hint="@string/foxirom_component_search"
++        android:imeOptions="actionSearch|flagNoExtractUi"
++        android:inputType="text|textFilter"
++        android:minHeight="48dp"
++        android:textAppearance="?android:attr/textAppearanceMedium" />
++
++    <ImageButton
++        android:id="@+id/foxirom_search_clear"
++        android:layout_width="48dp"
++        android:layout_height="48dp"
++        android:background="?android:attr/selectableItemBackgroundBorderless"
++        android:contentDescription="@string/foxirom_component_search_clear"
++        android:src="@drawable/foxirom_ic_clear"
++        android:visibility="invisible" />
++
++</LinearLayout>
+diff --git a/app/src/main/res/layout/foxirom_components_search_space.xml b/app/src/main/res/layout/foxirom_components_search_space.xml
+new file mode 100644
+index 0000000..84a766f
+--- /dev/null
++++ b/app/src/main/res/layout/foxirom_components_search_space.xml
+@@ -0,0 +1,12 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++     SPDX-License-Identifier: Apache-2.0
++-->
++<!-- Where the search field is before the list was scrolled -->
++<View xmlns:android="http://schemas.android.com/apk/res/android"
++    android:layout_width="match_parent"
++    android:layout_height="56dp"
++    android:layout_marginStart="?attr/sudMarginStart"
++    android:layout_marginTop="16dp"
++    android:layout_marginEnd="?attr/sudMarginEnd"
++    android:layout_marginBottom="16dp" />
+diff --git a/app/src/main/res/values/foxi_strings.xml b/app/src/main/res/values/foxi_strings.xml
+index 9a8c79c..a139880 100644
+--- a/app/src/main/res/values/foxi_strings.xml
++++ b/app/src/main/res/values/foxi_strings.xml
+@@ -6,6 +6,9 @@
+     <string name="foxirom_components">Optional apps</string>
+     <string name="foxirom_components_summary">Install or uninstall apps of this system, or from the internet</string>
+     <string name="foxirom_components_description">Only the apps which you turn on get installed. Some are a part of the system, others are downloaded. You can change this later in Settings &gt; Apps.</string>
++    <string name="foxirom_component_search">Search apps</string>
++    <string name="foxirom_component_search_clear">Clear search</string>
++    <string name="foxirom_component_search_empty">No apps found</string>
+     <string name="foxirom_component_gms">Replaces Google Play services, which many apps need, for example for push messages or maps</string>
+     <string name="foxirom_component_vending">For apps which check if the Play Store is there. Leave it out if you want to install Google\'s Play Store.</string>
+     <string name="foxirom_component_online">From the internet</string>

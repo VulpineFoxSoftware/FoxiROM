@@ -1,0 +1,65 @@
+Subject: [PATCH] Let Play services add entries to the settings
+
+Only system apps could do it. Play services installed by the user need the signature of microG or Google, see 0004.
+---
+diff --git a/packages/SettingsLib/Tile/src/com/android/settingslib/drawer/TileUtils.java b/packages/SettingsLib/Tile/src/com/android/settingslib/drawer/TileUtils.java
+index 1496e468c..42b556baf 100644
+--- a/packages/SettingsLib/Tile/src/com/android/settingslib/drawer/TileUtils.java
++++ b/packages/SettingsLib/Tile/src/com/android/settingslib/drawer/TileUtils.java
+@@ -43,6 +43,8 @@ import androidx.annotation.NonNull;
+ import androidx.annotation.Nullable;
+ import androidx.annotation.VisibleForTesting;
+ 
++import com.android.internal.content.MicrogUtils;
++
+ import java.util.ArrayList;
+ import java.util.HashMap;
+ import java.util.List;
+@@ -337,18 +339,26 @@ public class TileUtils {
+         loadProviderTiles(context, user, addedCache, defaultCategory, outTiles, intent);
+     }
+ 
++    /** Whether Play services are installed, with the signature of microG or Google. */
++    private static boolean hasPlayServices(Context context, UserHandle user) {
++        return MicrogUtils.isMicrogServices(context, MicrogUtils.SERVICES_PACKAGE_NAME,
++                user.getIdentifier());
++    }
++
+     private static void loadActivityTiles(Context context,
+             UserHandle user, Map<Pair<String, String>, Tile> addedCache,
+             String defaultCategory, List<Tile> outTiles, Intent intent) {
+         final PackageManager pm = context.getPackageManager();
+         final List<ResolveInfo> results = pm.queryIntentActivitiesAsUser(intent,
+                 PackageManager.GET_META_DATA, user.getIdentifier());
++        final boolean allowPlayServices = hasPlayServices(context, user);
+         for (ResolveInfo resolved : results) {
+-            if (!resolved.system) {
+-                // Do not allow any app to add to settings, only system ones.
++            final ActivityInfo activityInfo = resolved.activityInfo;
++            if (!resolved.system && !(allowPlayServices
++                    && MicrogUtils.SERVICES_PACKAGE_NAME.equals(activityInfo.packageName))) {
++                // Do not allow any app to add to settings, only system ones and Play services.
+                 continue;
+             }
+-            final ActivityInfo activityInfo = resolved.activityInfo;
+             final Bundle metaData = activityInfo.metaData;
+             loadTile(user, addedCache, defaultCategory, outTiles, intent, metaData, activityInfo);
+         }
+@@ -360,12 +370,14 @@ public class TileUtils {
+         final PackageManager pm = context.getPackageManager();
+         final List<ResolveInfo> results =
+                 pm.queryIntentContentProvidersAsUser(intent, 0 /* flags */, user.getIdentifier());
++        final boolean allowPlayServices = hasPlayServices(context, user);
+         for (ResolveInfo resolved : results) {
+-            if (!resolved.system) {
+-                // Do not allow any app to add to settings, only system ones.
++            final ProviderInfo providerInfo = resolved.providerInfo;
++            if (!resolved.system && !(allowPlayServices
++                    && MicrogUtils.SERVICES_PACKAGE_NAME.equals(providerInfo.packageName))) {
++                // Do not allow any app to add to settings, only system ones and Play services.
+                 continue;
+             }
+-            final ProviderInfo providerInfo = resolved.providerInfo;
+             final List<Bundle> entryData = getEntryDataFromProvider(
+                     // Build new context so the entry data is retrieved for the queried user.
+                     context.createContextAsUser(user, 0 /* flags */),

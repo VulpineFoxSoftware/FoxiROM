@@ -1,0 +1,238 @@
+Subject: [PATCH] Start kotlinc faster with an AOT cache
+
+Most Kotlin modules are small, and kotlinc needs more time to start than
+to compile them. Java 25 can save its loaded classes and what it has
+learned about them in a file. The build now makes one first, which takes
+about 5 seconds. Small modules are then built in half of the time, with
+the same result.
+
+SystemUI also uses Java 25, but not the cache. KSP uses Java 25 too, it's
+15% faster there. kapt stays on Java 21, its output would change.
+---
+diff --git a/java/config/config.go b/java/config/config.go
+index 2b339cd..9ccbc0e 100644
+--- a/java/config/config.go
++++ b/java/config/config.go
+@@ -82,8 +82,10 @@ var (
+ // TieredStopAtLevel=1, except if the file has more than maxSize bytes. The result of the tool is the
+ // same: Java only uses its fast compiler. Its optimizing compiler takes more than half of the CPU time
+ // of a short run. It is only worth it for the largest modules, which the rest of the build waits for.
+-func FastJitForSmallFiles(prefix, file string, maxSize int) string {
+-	return fmt.Sprintf(`$$([ $$(wc -c < "%s") -gt %d ] || echo "%sXX:TieredStopAtLevel=1")`, file, maxSize, prefix)
++// moreFlags are added in the same case.
++func FastJitForSmallFiles(prefix, file string, maxSize int, moreFlags ...string) string {
++	flags := strings.Join(append([]string{prefix + "XX:TieredStopAtLevel=1"}, moreFlags...), " ")
++	return fmt.Sprintf(`$$([ $$(wc -c < "%s") -gt %d ] || echo "%s")`, file, maxSize, flags)
+ }
+ 
+ func init() {
+@@ -161,8 +163,8 @@ func init() {
+ 	pctx.SourcePathVariableWithEnvOverride("JavacCmd",
+ 		"${JavaToolchain}/javac", "ALTERNATE_JAVAC")
+ 	pctx.SourcePathVariable("JavaCmd", "${JavaToolchain}/java")
+-	pctx.SourcePathVariable("R8JavaToolchain", "prebuilts/jdk/jdk25/${hostPrebuiltTag}/bin")
+-	pctx.SourcePathVariable("R8JavaCmd", "${R8JavaToolchain}/java")
++	pctx.SourcePathVariable("Jdk25Toolchain", "prebuilts/jdk/jdk25/${hostPrebuiltTag}/bin")
++	pctx.SourcePathVariable("Jdk25JavaCmd", "${Jdk25Toolchain}/java")
+ 	pctx.SourcePathVariable("JarCmd", "${JavaToolchain}/jar")
+ 	pctx.SourcePathVariable("JavadocCmd", "${JavaToolchain}/javadoc")
+ 	pctx.SourcePathVariable("JlinkCmd", "${JavaToolchain}/jlink")
+diff --git a/java/config/kotlin.go b/java/config/kotlin.go
+index c1696a4..48a25ee 100644
+--- a/java/config/kotlin.go
++++ b/java/config/kotlin.go
+@@ -31,6 +31,10 @@ func init() {
+ 	pctx.HostBinToolVariable("KotlinKspClientBinary", "kotlin-ksp-client")
+ 	pctx.HostBinToolVariable("KotlinJarSnapshotterBinary", "kotlin-jar-snapshotter")
+ 	pctx.SourcePathVariable("KotlincCmd", "external/kotlinc/bin/kotlinc")
++	pctx.SourcePathVariable("KotlincScript", "build/soong/scripts/kotlinc.sh")
++	pctx.VariableFunc("KotlincAotCache", func(ctx android.PackageVarContext) string {
++		return ctx.Config().SoongOutDir() + "/kotlinc.aot"
++	})
+ 	pctx.SourcePathVariable("KotlinCompilerJar", "external/kotlinc/lib/kotlin-compiler.jar")
+ 	pctx.SourcePathVariable("KotlinPreloaderJar", "external/kotlinc/lib/kotlin-preloader.jar")
+ 	pctx.SourcePathVariable("KotlinReflectJar", "external/kotlinc/lib/kotlin-reflect.jar")
+diff --git a/java/dex.go b/java/dex.go
+index 60f89c8..8bfb91d 100644
+--- a/java/dex.go
++++ b/java/dex.go
+@@ -557,7 +557,7 @@ var r8, r8RE = pctx.MultiCommandRemoteStaticRules("r8",
+ 		Command: `rm -rf "$outDir" && mkdir -p "$outDir" && ` +
+ 			`rm -f "$outDict" && rm -f "$outConfig" && rm -rf "${outUsageDir}" && ` +
+ 			`mkdir -p $$(dirname ${outUsage}) && ` +
+-			`PATH=${config.R8JavaToolchain}:$$PATH ` +
++			`PATH=${config.Jdk25Toolchain}:$$PATH ` +
+ 			`$r8Template${config.R8Cmd} -JXX:+UseParallelGC ` + r8JitFlags + ` ${config.R8Flags} $r8Flags -injars $in --output $outDir ` +
+ 			`--no-data-resources ` +
+ 			`-printmapping ${outDict} ` +
+@@ -579,7 +579,7 @@ var r8, r8RE = pctx.MultiCommandRemoteStaticRules("r8",
+ 		CommandDeps: []string{
+ 			"${config.R8Cmd}",
+ 			"${config.R8Jar}",
+-			"${config.R8JavaCmd}",
++			"${config.Jdk25JavaCmd}",
+ 			"${config.SoongZipCmd}",
+ 			"${config.MergeZipsCmd}",
+ 		},
+@@ -590,7 +590,7 @@ var r8, r8RE = pctx.MultiCommandRemoteStaticRules("r8",
+ 			Inputs:          []string{"$implicits", "${config.R8Jar}"},
+ 			OutputFiles:     []string{"${outDepfile}", "${outUsage}", "${outConfig}", "${outDict}", "${resourcesOutput}", "${outR8ArtProfile}"},
+ 			ExecStrategy:    "${config.RER8ExecStrategy}",
+-			ToolchainInputs: []string{"${config.R8JavaCmd}"},
++			ToolchainInputs: []string{"${config.Jdk25JavaCmd}"},
+ 			Platform:        map[string]string{remoteexec.PoolKey: "${config.REJavaPool}"},
+ 		},
+ 		"$zipTemplate": &remoteexec.REParams{
+diff --git a/java/kotlin.go b/java/kotlin.go
+index 2e6789c..1efb06a 100644
+--- a/java/kotlin.go
++++ b/java/kotlin.go
+@@ -49,8 +49,65 @@ const kotlinZipSyncCmd = `mkdir -p $srcJarDir && ` +
+ // for kotlinc, and it crashes when the space is full.
+ const kotlinCodeCacheFlag = ` -J-XX:ReservedCodeCacheSize=240m `
+ 
+-// Only SystemUI has such a long list of source files
+-var nonIncKotlinJitFlags = config.FastJitForSmallFiles("-J-", "$out.rsp", 500*1000)
++// Only SystemUI has such a long list of source files. The AOT cache would make it slower.
++var nonIncKotlinJitFlags = config.FastJitForSmallFiles("-J-", "$out.rsp", 500*1000,
++	"-J-XX:AOTCache=${config.KotlincAotCache}")
++
++// Most of the time of a small module is the start of kotlinc. The AOT cache of Java 25 saves the loaded
++// classes and what Java has learned about them, so this compiles a few files to make one.
++var kotlincAotCache = pctx.AndroidStaticRule("kotlincAotCache",
++	blueprint.RuleParams{
++		Command: `rm -rf "$workDir" && mkdir -p "$workDir/headers" "$workDir/empty" && ` +
++			`{ ${config.KotlincScript} ${config.Jdk25JavaCmd} ${config.KotlincSuppressJDK9Warnings} ` +
++			`${config.KotlincHeapFlags}` + kotlinCodeCacheFlag +
++			`-J-XX:TieredStopAtLevel=1 -J-XX:AOTCacheOutput=$out ` +
++			`-no-stdlib -jvm-target 21 -classpath ${config.KotlinStdlibJar} -kotlin-home "$workDir/empty" ` +
++			`-Xplugin=${config.KotlinAbiGenPluginJar} ` +
++			`-P plugin:org.jetbrains.kotlin.jvm.abi:outputDir="$workDir/headers" ` +
++			`-d "$workDir/classes" $in > "$workDir/log" 2>&1 || { cat "$workDir/log"; exit 1; }; } && ` +
++			`rm -rf "$workDir"`,
++		CommandDeps: []string{
++			"${config.KotlincScript}",
++			"${config.Jdk25JavaCmd}",
++			"${config.KotlinCompilerJar}",
++			"${config.KotlinReflectJar}",
++			"${config.KotlinScriptRuntimeJar}",
++			"${config.KotlinStdlibJar}",
++			"${config.KotlinAnnotationJar}",
++			"${config.KotlinAbiGenPluginJar}",
++		},
++		SandboxDisabled: true,
++	},
++	"workDir")
++
++func init() {
++	android.RegisterParallelSingletonType("kotlinc_aot_cache", func() android.Singleton {
++		return &kotlincAotCacheSingleton{}
++	})
++}
++
++type kotlincAotCacheSingleton struct{}
++
++func (*kotlincAotCacheSingleton) GenerateBuildActions(ctx android.SingletonContext) {
++	// Any Kotlin files are fine, but these don't need a library
++	srcs, err := ctx.GlobWithDeps("build/soong/cmd/kotlinc_incremental/src/com/android/kotlin/compiler/cli/*.kt", nil)
++	if err != nil {
++		ctx.Errorf("glob: %s", err)
++	}
++	if len(srcs) == 0 {
++		// A test of Soong
++		return
++	}
++	ctx.Build(pctx, android.BuildParams{
++		Rule:        kotlincAotCache,
++		Description: "kotlinc AOT cache",
++		Output:      android.PathForOutput(ctx, "kotlinc.aot"),
++		Inputs:      android.PathsForSource(ctx, srcs),
++		Args: map[string]string{
++			"workDir": android.PathForOutput(ctx, "kotlinc-aot").String(),
++		},
++	})
++}
+ 
+ var nonIncKotlinCmd = `rm -rf "$classesDir" "$headerClassesDir" "$srcJarDir" "$kotlinBuildFile" "$emptyDir" && ` +
+ 	`mkdir -p "$classesDir" "$headerClassesDir" "$emptyDir" && ` +
+@@ -58,7 +115,7 @@ var nonIncKotlinCmd = `rm -rf "$classesDir" "$headerClassesDir" "$srcJarDir" "$k
+ 	`${config.GenKotlinBuildFileCmd} --classpath "$classpath" $friendPathsArg --name "$name"` +
+ 	` --out_dir "$classesDir" --srcs "$out.rsp" --srcs "$srcJarDir/list"` +
+ 	` $commonSrcFilesArg --out "$kotlinBuildFile" && ` +
+-	`${config.KotlincCmd} ${config.KotlincGlobalFlags} ` +
++	`${config.KotlincScript} ${config.Jdk25JavaCmd} ${config.KotlincGlobalFlags} ` +
+ 	` ${config.KotlincSuppressJDK9Warnings} ${config.KotlincHeapFlags}` + kotlinCodeCacheFlag + nonIncKotlinJitFlags +
+ 	` $kotlincFlags -jvm-target $kotlinJvmTarget $composePluginFlag $kotlincPluginFlags -Xbuild-file=$kotlinBuildFile ` +
+ 	` -kotlin-home $emptyDir ` +
+@@ -75,7 +132,9 @@ var kotlinc = pctx.AndroidRemoteStaticRule("kotlinc", android.RemoteRuleSupports
+ 		Command: inputDeltaCmd + ` && ` + nonIncKotlinCmd + ` && ` + moveDeltaStateFile,
+ 		CommandDeps: []string{
+ 			"${config.FindInputDeltaCmd}",
+-			"${config.KotlincCmd}",
++			"${config.KotlincScript}",
++			"${config.KotlincAotCache}",
++			"${config.Jdk25JavaCmd}",
+ 			"${config.KotlinCompilerJar}",
+ 			"${config.KotlinPreloaderJar}",
+ 			"${config.KotlinReflectJar}",
+@@ -155,7 +214,9 @@ var kotlinIncremental = pctx.AndroidRemoteStaticRule("kotlin-incremental", andro
+ 			moveDeltaStateFile,
+ 		CommandDeps: []string{
+ 			"${config.FindInputDeltaCmd}",
+-			"${config.KotlincCmd}",
++			"${config.KotlincScript}",
++			"${config.KotlincAotCache}",
++			"${config.Jdk25JavaCmd}",
+ 			"${config.KotlinIncrementalClientBinary}",
+ 			"${config.KotlinCompilerJar}",
+ 			"${config.KotlinPreloaderJar}",
+@@ -483,7 +544,8 @@ var kspProcessingRule = pctx.AndroidRemoteStaticRule("ksp", android.RemoteRuleSu
+ 			` . ${config.UsePartialCompileFile} && ` +
+ 			inputDeltaCmd + ` && ` +
+ 			kotlinZipSyncCmd + ` && ` +
+-			`${config.KotlinKspClientBinary} ` +
++			`PATH=${config.Jdk25Toolchain}:$$PATH ${config.KotlinKspClientBinary} ` +
++			`-J--enable-native-access=ALL-UNNAMED -J--sun-misc-unsafe-memory-access=allow ` +
+ 			` -jvm-target=$kotlinJvmTarget ` +
+ 			` -project-base-dir=. ` +
+ 			` -module-name=$name ` +
+@@ -516,7 +578,7 @@ var kspProcessingRule = pctx.AndroidRemoteStaticRule("ksp", android.RemoteRuleSu
+ 		CommandDeps: []string{
+ 			"${config.FindInputDeltaCmd}",
+ 			"${config.GenKotlinBuildFileCmd}",
+-			"${config.JavaCmd}",
++			"${config.Jdk25JavaCmd}",
+ 			"${config.KotlincCmd}",
+ 			"${config.KotlinCompilerJar}",
+ 			"${config.KotlinKspClientBinary}",
+diff --git a/scripts/kotlinc.sh b/scripts/kotlinc.sh
+new file mode 100755
+index 0000000..d18be36
+--- /dev/null
++++ b/scripts/kotlinc.sh
+@@ -0,0 +1,25 @@
++#!/bin/bash
++#
++# SPDX-License-Identifier: Apache-2.0
++#
++# Usage: kotlinc.sh <java> <arguments of kotlinc>
++# Like external/kotlinc/bin/kotlinc, but without its preloader. Java can only use an AOT cache if it loads the
++# compiler by itself.
++
++java="$1"
++shift
++
++java_args=()
++kotlin_args=()
++for arg in "$@"; do
++  case "$arg" in
++    -D*) java_args+=("$arg") ;;
++    -J*) java_args+=("${arg:2}") ;;
++    *) kotlin_args+=("$arg") ;;
++  esac
++done
++
++# These flags only avoid warnings. The adapters are a small part of the AOT cache, which has a bug in Java 25.
++exec "$java" --enable-native-access=ALL-UNNAMED --sun-misc-unsafe-memory-access=allow \
++  -XX:+UnlockDiagnosticVMOptions -XX:-AOTAdapterCaching "${java_args[@]}" \
++  -cp external/kotlinc/lib/kotlin-compiler.jar org.jetbrains.kotlin.cli.jvm.K2JVMCompiler "${kotlin_args[@]}"

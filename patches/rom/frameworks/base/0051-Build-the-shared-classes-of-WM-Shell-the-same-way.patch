@@ -1,0 +1,20 @@
+Subject: [PATCH] Build the shared classes of WM Shell the same way
+
+Settings uses WindowManager-Shell-shared-desktopMode, SystemUI and the
+launcher WindowManager-Shell-shared. Both have the same classes, but the
+interfaces were compiled in a different way. The common libraries can have
+only one of them.
+---
+diff --git a/libs/WindowManager/Shell/shared/Android.bp b/libs/WindowManager/Shell/shared/Android.bp
+index 56bf93237..2c377bc9e 100644
+--- a/libs/WindowManager/Shell/shared/Android.bp
++++ b/libs/WindowManager/Shell/shared/Android.bp
+@@ -78,6 +78,8 @@ java_library {
+         "com.android.window.flags.window-aconfig-java",
+         "wm_shell-shared-utils",
+     ],
++    // The same as in WindowManager-Shell-shared, so both have the same classes.
++    kotlincflags: ["-Xjvm-default=all"],
+ }
+ 
+ // Things that can be shared with launcher3

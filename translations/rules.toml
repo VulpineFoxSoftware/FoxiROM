@@ -1,0 +1,114 @@
+# Which translation is used for a text that the ROM only has in English.
+# Order: own/<language>.xml, then the rules, then the steps. Existing translations of the ROM are never changed.
+# After a change: ./update-translation.sh, then ./make-source.sh
+
+# Where translations come from. "rom" always exists: it is the ROM itself.
+[sources.grapheneos]
+urls = [
+    "https://github.com/GrapheneOS/platform_packages_apps_Settings.git",
+    "https://github.com/GrapheneOS/platform_frameworks_base.git",
+    "https://github.com/GrapheneOS/platform_packages_apps_Launcher3.git",
+    "https://github.com/GrapheneOS/platform_packages_modules_Permission.git",
+]
+
+[sources.lawnchair]
+urls = ["https://github.com/LawnchairLauncher/lawnchair.git"]
+
+[sources.microg]
+urls = ["https://github.com/microg/GmsCore.git"]
+
+# Rules: you decide for certain texts, the first one which fits and has the language wins.
+#   text = "Unknown"                 all texts which are this in English, or
+#   name = "<folder>:<name>"         certain texts, * means anything: "packages/apps/LineageParts/res:profile_*"
+#   from = "<source>:<folder>:<name>"  take the translation of this text (the folder can be left out: "lawnchair::name")
+#   replace = { LineageOS = "FoxiROM" }  with from: change names inside of that translation
+#   skip = true                      or keep it in English
+#   languages = ["de", "pt-rBR"]     optional, default: all
+[[rule]]
+text = "Unknown"
+from = "rom:packages/apps/Settings/res:unknown"
+
+[[rule]]
+text = "Disconnected"
+from = "rom:frameworks/base/packages/SettingsLib/res:bluetooth_disconnected"
+
+[[rule]]
+text = "Keyboard"
+from = "rom:packages/apps/Settings/res:keyboard_settings"
+
+[[rule]]
+name = "packages/apps/SetupWizard/app/src/main/res:foxirom_privacy"
+from = "rom:packages/apps/Settings/res:privacy_header"
+
+[[rule]]
+name = "packages/apps/Settings/res:foxirom_version"
+from = "rom::lineage_version"
+replace = { LineageOS = "FoxiROM" }
+
+[[rule]]
+name = "packages/apps/Launcher3/res:foxirom_icon_pack"
+from = "lawnchair::icon_pack"
+
+[[rule]]
+name = "packages/apps/Launcher3/res:foxirom_icon_pack_default"
+from = "lawnchair::system_icons"
+
+# Lawnchair still has an old text there: "Lawnicons not installed"
+[[rule]]
+name = "packages/apps/Launcher3/res:foxirom_icon_pack_none"
+skip = true
+languages = ["he", "id", "ku", "sw"]
+
+[[rule]]
+name = "packages/apps/Launcher3/res:foxirom_icon_pack_none"
+from = "lawnchair::lawnicons_not_installed_description"
+
+[[rule]]
+name = "packages/apps/Launcher3/res:foxirom_infinite_scrolling"
+from = "lawnchair::infinite_scrolling_label"
+
+[[rule]]
+name = "packages/apps/Launcher3/res:foxirom_infinite_scrolling_summary"
+from = "lawnchair::infinite_scrolling_description"
+
+# Steps: for everything else, tried from top to bottom.
+#   match = "name"    the text has the same name and is the same in English: almost always right
+#   match = "text"    it is only the same in English, so it could mean something else
+#   min_words = 2     only for match = "text": ignore shorter ones, single words are often wrong
+#   languages         like for a rule
+# If a source has several translations of a text, the step doesn't use any: make a rule for it.
+[[step]]
+source = "rom"
+match = "name"
+
+[[step]]
+source = "grapheneos"
+match = "name"
+
+[[step]]
+source = "lawnchair"
+match = "name"
+
+[[step]]
+source = "microg"
+match = "name"
+
+[[step]]
+source = "rom"
+match = "text"
+min_words = 2
+
+[[step]]
+source = "grapheneos"
+match = "text"
+min_words = 2
+
+[[step]]
+source = "lawnchair"
+match = "text"
+min_words = 2
+
+[[step]]
+source = "microg"
+match = "text"
+min_words = 2

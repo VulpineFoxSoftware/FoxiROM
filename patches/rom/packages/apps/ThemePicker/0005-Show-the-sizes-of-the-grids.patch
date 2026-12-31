@@ -1,0 +1,63 @@
+Subject: [PATCH] Show the sizes of the grids
+
+The Pixel Launcher has names like "Small" and "Large" for them.
+---
+diff --git a/src/com/android/customization/model/grid/DefaultShapeGridManager.kt b/src/com/android/customization/model/grid/DefaultShapeGridManager.kt
+index c3dd72e..526504f 100644
+--- a/src/com/android/customization/model/grid/DefaultShapeGridManager.kt
++++ b/src/com/android/customization/model/grid/DefaultShapeGridManager.kt
+@@ -118,18 +118,19 @@ constructor(
+         return context.contentResolver
+             .query(previewUtils.getUri(GRID_OPTIONS), null, null, null, null)
+             ?.use { cursor ->
++                val names = mutableListOf<String?>()
+                 buildList {
+                         while (cursor.moveToNext()) {
+                             try {
+                                 val rows = cursor.getInt(cursor.getColumnIndex(COL_ROWS))
+                                 val cols = cursor.getInt(cursor.getColumnIndex(COL_COLS))
+-                                val backUpTitle =
++                                val size =
+                                     context.getString(
+                                         com.android.themepicker.R.string.grid_title_pattern,
+                                         cols,
+                                         rows,
+                                     )
+-                                val title =
++                                val name =
+                                     cursor.getColumnIndex(COL_GRID_TITLE).let { titleIndex ->
+                                         if (titleIndex != -1) {
+                                             // Note that title can be null, even when the
+@@ -138,12 +139,13 @@ constructor(
+                                         } else {
+                                             null
+                                         }
+-                                    } ?: backUpTitle
++                                    }
+ 
++                                names.add(name)
+                                 add(
+                                     GridOptionModel(
+                                         key = cursor.getString(cursor.getColumnIndex(COL_GRID_KEY)),
+-                                        title = title,
++                                        title = size,
+                                         isCurrent =
+                                             cursor
+                                                 .getString(cursor.getColumnIndex(COL_IS_DEFAULT))
+@@ -163,6 +165,16 @@ constructor(
+                             }
+                         }
+                     }
++                    .let { list ->
++                        // The Pixel Launcher calls them "Small" or "Large". The size says more, the
++                        // name is only needed if two of them have the same one.
++                        list.mapIndexed { index, option ->
++                            val name = names[index]
++                            val isUnique = list.count { it.title == option.title } == 1
++                            if (isUnique || name == null || name == option.title) option
++                            else option.copy(title = "${option.title} ($name)")
++                        }
++                    }
+                     .let { list ->
+                         val selectedOptionCount = list.count { it.isCurrent }
+                         if (list.isEmpty()) {

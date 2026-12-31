@@ -1,0 +1,22 @@
+Subject: [PATCH] Add the version of FoxiROM
+
+The settings show it.
+---
+diff --git a/config/BoardConfigLineage.mk b/config/BoardConfigLineage.mk
+index d435324..73dca24 100644
+--- a/config/BoardConfigLineage.mk
++++ b/config/BoardConfigLineage.mk
+@@ -17,3 +17,13 @@ ifeq ($(BOARD_USES_QCOM_HARDWARE),true)
+ endif
+ 
+ include vendor/lineage/config/BoardConfigSoong.mk
++
++# FoxiROM version, written by its make-release.sh. As a file it is only an input of build.prop. In a variable, each new
++# version would start the whole build configuration again.
++ifneq ($(wildcard vendor/foxirom/version/product.prop),)
++ifeq ($(TARGET_PRODUCT_PROP),)
++# The default in build/make/core/config.mk, which comes later
++TARGET_PRODUCT_PROP := $(wildcard $(TARGET_DEVICE_DIR)/product.prop)
++endif
++TARGET_PRODUCT_PROP += vendor/foxirom/version/product.prop
++endif

@@ -1,0 +1,22 @@
+Subject: [PATCH] Copy data spliced into sockets
+
+Bugs like Copy Fail, Dirty Frag and Dirty Wrap (CVE-2026-31431, -43284, -145930) change read-only files in
+memory: splice() and sendfile() give their pages to a socket, which then writes into them. Copy the data instead.
+Costs some speed in sendfile() to a socket.
+---
+diff --git a/fs/splice.c b/fs/splice.c
+--- a/fs/splice.c
++++ b/fs/splice.c
+@@ -868,7 +868,11 @@ ssize_t splice_to_socket(struct pipe_inode_info *pipe, struct file *out,
+ 		if (!bc)
+ 			break;
+ 
+-		msg.msg_flags = MSG_SPLICE_PAGES;
++		/*
++		 * Copy the data (no MSG_SPLICE_PAGES): otherwise a socket gets the
++		 * pages of the page cache itself, also of files which are read-only.
++		 */
++		msg.msg_flags = 0;
+ 		if (flags & SPLICE_F_MORE)
+ 			msg.msg_flags |= MSG_MORE;
+ 		if (remain && pipe_occupancy(pipe->head, tail) > 0)

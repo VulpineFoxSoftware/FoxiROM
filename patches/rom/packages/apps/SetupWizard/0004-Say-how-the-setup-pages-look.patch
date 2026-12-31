@@ -1,0 +1,154 @@
+Subject: [PATCH] Say how the setup pages look
+
+Without an answer, setupcompat asks again for every text and button, and the pages of Google's apps are always light.
+---
+diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
+index a61faac..b7b345d 100644
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -361,5 +361,13 @@
+                 <category android:name="android.intent.category.DEFAULT" />
+             </intent-filter>
+         </receiver>
++
++        <!-- For apps which ask Google's setup wizard when it isn't installed, see acquireProvider in ActivityThread.
++             Don't add its name here: Android would refuse to install Google's then. -->
++        <provider
++            android:name="org.foxirom.setupwizard.PartnerProvider"
++            android:authorities="compat.com.google.android.setupwizard.partner"
++            android:exported="true"
++            android:process=":partner" />
+     </application>
+ </manifest>
+diff --git a/app/src/main/java/org/foxirom/setupwizard/PartnerProvider.kt b/app/src/main/java/org/foxirom/setupwizard/PartnerProvider.kt
+new file mode 100644
+index 0000000..ef55aa1
+--- /dev/null
++++ b/app/src/main/java/org/foxirom/setupwizard/PartnerProvider.kt
+@@ -0,0 +1,113 @@
++/*
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++package org.foxirom.setupwizard
++
++import android.content.ContentProvider
++import android.content.ContentValues
++import android.database.Cursor
++import android.net.Uri
++import android.os.Bundle
++import android.util.Log
++import com.google.android.setupcompat.partnerconfig.PartnerConfigHelper
++import java.util.concurrent.ConcurrentHashMap
++
++/**
++ * Tells all apps with setup pages (the wizard, Settings, Google Play services...) how they should look. On a Pixel
++ * Google's setup wizard does this. We only do it if that isn't installed.
++ *
++ * These are the values which LineageOS' version of the library setupcompat uses if nobody answers. The original one
++ * in Google's apps would take most of them as a no then, so its pages would always be light. The library remembers
++ * an answer, but without one it asks again for every text and button, thousands of times.
++ *
++ * Every app can call this, and it runs as the system: only return fixed values. It has its own process, because
++ * the one of the wizard changes things when it starts, for example the status bar.
++ */
++class PartnerProvider : ContentProvider() {
++
++    override fun onCreate(): Boolean {
++        // Apps still send the name which they asked for. This only accepts it, it doesn't register it.
++        setAuthorities("compat.${PartnerConfigHelper.SUW_AUTHORITY};${PartnerConfigHelper.SUW_AUTHORITY}")
++        return true
++    }
++
++    override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
++        val result = Bundle()
++        when (val value = VALUES[method]) {
++            is Boolean -> result.putBoolean(method, value)
++            is String -> result.putString(method, value)
++            else ->
++                when (method) {
++                    // The number of this setup in Google's statistics
++                    PartnerConfigHelper.CALL_METHOD_GET_SUW_SESSION_ID ->
++                        result.putLong(PartnerConfigHelper.EXTRA_SUW_SESSION_ID_INT_64, 0)
++                    // Colors, sizes and fonts: null means that each app uses its own
++                    PartnerConfigHelper.SUW_GET_PARTNER_CONFIG_METHOD -> return null
++                    else -> {
++                        // Newer versions of the library have more questions
++                        val isQuestion = method.startsWith("is")
++                        if (unknown.size < MAX_UNKNOWN && unknown.add(method)) {
++                            Log.i(TAG, "Unknown: ${method.take(100)}, the answer is ${if (isQuestion) "no" else "nothing"}")
++                        }
++                        if (!isQuestion) return null
++                        result.putBoolean(method, false)
++                    }
++                }
++        }
++        return result
++    }
++
++    // This is not a database
++    override fun getType(uri: Uri): String? = null
++
++    override fun query(uri: Uri, columns: Array<String>?, where: String?, values: Array<String>?, order: String?): Cursor? = null
++
++    override fun insert(uri: Uri, values: ContentValues?): Uri? = null
++
++    override fun update(uri: Uri, values: ContentValues?, where: String?, arguments: Array<String>?) = 0
++
++    override fun delete(uri: Uri, where: String?, arguments: Array<String>?) = 0
++
++    companion object {
++        private const val TAG = "FoxiPartnerProvider"
++
++        /** Only log each one once, but don't let an app fill the memory. */
++        private const val MAX_UNKNOWN = 100
++        private val unknown: MutableSet<String> = ConcurrentHashMap.newKeySet()
++
++        private val VALUES: Map<String, Any> =
++            mapOf(
++                // Follow the dark mode of the system, false would be always light
++                PartnerConfigHelper.IS_SUW_DAY_NIGHT_ENABLED_METHOD to true,
++                // The newest design. The library also takes false as a yes.
++                PartnerConfigHelper.IS_GLIF_EXPRESSIVE_ENABLED to true,
++                PartnerConfigHelper.IS_MATERIAL_YOU_STYLE_ENABLED_METHOD to true,
++                PartnerConfigHelper.GET_SUW_DEFAULT_THEME_STRING_METHOD to "glif_v4",
++                PartnerConfigHelper.IS_EXTENDED_PARTNER_CONFIG_ENABLED_METHOD to true,
++                // Colors of the wallpaper, "full" is also for the background
++                PartnerConfigHelper.IS_DYNAMIC_COLOR_ENABLED_METHOD to true,
++                PartnerConfigHelper.IS_FULL_DYNAMIC_COLOR_ENABLED_METHOD to true,
++                PartnerConfigHelper.IS_NEUTRAL_BUTTON_STYLE_ENABLED_METHOD to true,
++                PartnerConfigHelper.IS_FONT_WEIGHT_ENABLED_METHOD to true,
++                PartnerConfigHelper.APPLY_GLIF_THEME_CONTROLLED_TRANSITION_METHOD to true,
++                // One column if the page is next to another app
++                PartnerConfigHelper.IS_EMBEDDED_ACTIVITY_ONE_PANE_ENABLED_METHOD to true,
++                PartnerConfigHelper.IS_FORCE_TWO_PANE_ENABLED_METHOD to false,
++                PartnerConfigHelper.IS_KEYBOARD_FOCUS_ENHANCEMENT_ENABLED_METHOD to false,
++                PartnerConfigHelper.IS_SUW_USE_FOCUS_RING_ENABLED to false,
++                PartnerConfigHelper.IS_DELIGHTFUL_SETUP_ENABLED to false,
++                PartnerConfigHelper.IS_ANIMATED_ICON_ENABLED to false,
++                PartnerConfigHelper.IS_ANIMATED_QR_CODE_ENABLED to false,
++                // Parts of Google's setup
++                PartnerConfigHelper.IS_SUW_JOINED_UP_LOADING_ENABLED to false,
++                PartnerConfigHelper.IS_ONE_TAP_ENABLED to false,
++                PartnerConfigHelper.IS_SUW_USE_MODAL_DIALOG_ENABLED to false,
++                PartnerConfigHelper.IS_SUW_DISABLE_TRANSITIONS_IN_MODAL_VIEW_ACTIVE to false,
++                PartnerConfigHelper.IS_SUW_USE_DESKTOP_LAYOUT_ENABLED to false,
++                PartnerConfigHelper.IS_SUW_USE_A11Y_SHORTCUT_ENABLED to false,
++                // Records how the setup is used
++                PartnerConfigHelper.IS_ENHANCED_SETUP_DESIGN_METRICS_ENABLED to false,
++            )
++    }
++}
+diff --git a/app/src/main/java/org/lineageos/setupwizard/SetupWizardApp.kt b/app/src/main/java/org/lineageos/setupwizard/SetupWizardApp.kt
+index 86a6642..5a85fff 100644
+--- a/app/src/main/java/org/lineageos/setupwizard/SetupWizardApp.kt
++++ b/app/src/main/java/org/lineageos/setupwizard/SetupWizardApp.kt
+@@ -55,6 +55,8 @@ class SetupWizardApp : Application() {
+         if (LOGV) {
+             Log.v(TAG, "onCreate()")
+         }
++        // The process of PartnerProvider only answers questions, it must not change anything
++        if (getProcessName().endsWith(":partner")) return
+         // Not if only the page in the settings is opened
+         if (!SetupWizardUtils.isSetupComplete(this) || SetupWizardUtils.isManagedProfile(this)) {
+             statusBarManager = SetupWizardUtils.disableStatusBar(this)

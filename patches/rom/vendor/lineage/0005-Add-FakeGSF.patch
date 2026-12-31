@@ -1,0 +1,60 @@
+Subject: [PATCH] Add FakeGSF
+
+An empty app with the name of Google Services Framework, for apps which check that it's installed. On Android 17
+Google's own one doesn't have any active code either.
+---
+diff --git a/config/common_mobile.mk b/config/common_mobile.mk
+index 3489ad9..ebe36f9 100644
+--- a/config/common_mobile.mk
++++ b/config/common_mobile.mk
+@@ -91,6 +91,7 @@ PRODUCT_PACKAGES += \
+ # Rules for Play services (microG or Google's), which the user can install
+ PRODUCT_PACKAGES += \
+     com.google.android.dialer.support \
++    GoogleServicesFramework \
+     play-services.xml
+ 
+ PRODUCT_ARTIFACT_PATH_REQUIREMENT_ALLOWED_LIST += \
+diff --git a/play-services/Android.bp b/play-services/Android.bp
+index 09e7adb..59493e5 100644
+--- a/play-services/Android.bp
++++ b/play-services/Android.bp
+@@ -17,3 +17,19 @@ java_library {
+         enabled: false,
+     },
+ }
++
++// FakeGSF: Google Services Framework without any code, Play services does its work now. Some
++// apps only check that it's installed. Same path as Google's, so that Magisk modules can replace it.
++android_app {
++    name: "GoogleServicesFramework",
++    manifest: "fake-gsf/AndroidManifest.xml",
++    sdk_version: "current",
++    system_ext_specific: true,
++    privileged: true,
++    optimize: {
++        enabled: false,
++    },
++    dex_preopt: {
++        enabled: false,
++    },
++}
+diff --git a/play-services/fake-gsf/AndroidManifest.xml b/play-services/fake-gsf/AndroidManifest.xml
+new file mode 100644
+index 0000000..2c79b17
+--- /dev/null
++++ b/play-services/fake-gsf/AndroidManifest.xml
+@@ -0,0 +1,13 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- No permissions here: Play services defines the ones which are still used. If this app did, they
++     would belong to the ROM's key, and Google's apps wouldn't get them.
++     No sharedUserId either: all apps which use the same one need the same key. -->
++<manifest xmlns:android="http://schemas.android.com/apk/res/android"
++    package="com.google.android.gsf">
++
++    <application
++        android:allowBackup="false"
++        android:forceQueryable="true"
++        android:hasCode="false"
++        android:label="Google Services Framework (fake)" />
++</manifest>

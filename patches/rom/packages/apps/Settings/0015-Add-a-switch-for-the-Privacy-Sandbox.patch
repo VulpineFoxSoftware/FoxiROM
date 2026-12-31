@@ -1,0 +1,129 @@
+Subject: [PATCH] Add a switch for the Privacy Sandbox
+
+In the developer options, off by default. It changes the switches of the services themselves. Needs 0045 in
+frameworks/base.
+---
+diff --git a/res/values/foxi_strings.xml b/res/values/foxi_strings.xml
+index 9ee0dfb8c0..d8cbcf0676 100644
+--- a/res/values/foxi_strings.xml
++++ b/res/values/foxi_strings.xml
+@@ -20,6 +20,8 @@
+     <string name="foxirom_allow_google_apex_summary_no_keys">Not available, because this build doesn\'t contain Google\'s keys</string>
+     <string name="foxirom_protect_default_apps">Protect the phone and messaging apps</string>
+     <string name="foxirom_protect_default_apps_summary">The default app for calls or text messages can only be uninstalled after you choose another one. When turned off, you can uninstall it at any time, and then miss calls and messages.</string>
++    <string name="foxirom_privacy_sandbox">Privacy Sandbox</string>
++    <string name="foxirom_privacy_sandbox_summary">Google\'s advertising system in Android, which lets apps show ads based on your interests. Google is retiring it. When turned off, its services don\'t run. Changes apply after a restart.</string>
+     <string name="foxirom_reset_setup_wizard">Reset setup wizard</string>
+     <string name="foxirom_reset_setup_wizard_summary">Test the setup of a new device again, without deleting any data</string>
+     <string name="foxirom_reset_setup_wizard_message">The setup wizard starts after the restart. Your apps and data stay, but the choices you make there change your current settings, for example the language or the navigation bar.</string>
+diff --git a/res/xml/development_settings.xml b/res/xml/development_settings.xml
+index ce040c46a9..5070fe4e23 100644
+--- a/res/xml/development_settings.xml
++++ b/res/xml/development_settings.xml
+@@ -759,6 +759,11 @@
+             android:title="@string/foxirom_protect_default_apps"
+             android:summary="@string/foxirom_protect_default_apps_summary" />
+ 
++        <SwitchPreferenceCompat
++            android:key="foxirom_privacy_sandbox"
++            android:title="@string/foxirom_privacy_sandbox"
++            android:summary="@string/foxirom_privacy_sandbox_summary" />
++
+         <Preference
+             android:key="foxirom_reset_setup_wizard"
+             android:title="@string/foxirom_reset_setup_wizard"
+diff --git a/src/com/android/settings/development/DevelopmentSettingsDashboardFragment.java b/src/com/android/settings/development/DevelopmentSettingsDashboardFragment.java
+index dceb5dc3fd..7030bb9a88 100644
+--- a/src/com/android/settings/development/DevelopmentSettingsDashboardFragment.java
++++ b/src/com/android/settings/development/DevelopmentSettingsDashboardFragment.java
+@@ -627,6 +627,7 @@ public class DevelopmentSettingsDashboardFragment extends RestrictedDashboardFra
+         controllers.add(new TextCursorBlinkRatePreferenceController(context));
+         controllers.add(new GoogleApexPreferenceController(context));
+         controllers.add(new ProtectDefaultAppsPreferenceController(context));
++        controllers.add(new PrivacySandboxPreferenceController(context));
+         controllers.add(new ResetSetupWizardPreferenceController(context, fragment));
+ 
+         return controllers;
+diff --git a/src/com/android/settings/development/PrivacySandboxPreferenceController.java b/src/com/android/settings/development/PrivacySandboxPreferenceController.java
+new file mode 100644
+index 0000000000..983d18984c
+--- /dev/null
++++ b/src/com/android/settings/development/PrivacySandboxPreferenceController.java
+@@ -0,0 +1,77 @@
++/*
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++package com.android.settings.development;
++
++import static android.provider.DeviceConfig.NAMESPACE_ADSERVICES;
++import static android.provider.DeviceConfig.NAMESPACE_ON_DEVICE_PERSONALIZATION;
++
++import android.content.Context;
++import android.os.UserManager;
++import android.provider.DeviceConfig;
++
++import androidx.preference.Preference;
++import androidx.preference.TwoStatePreference;
++
++import com.android.settings.core.PreferenceControllerMixin;
++import com.android.settingslib.development.DeveloperOptionsPreferenceController;
++
++/**
++ * Turns on Google's advertising services in Android. They are off by default, and then BootReceivers in
++ * frameworks/base doesn't start them. These are the switches which they check themselves.
++ */
++public class PrivacySandboxPreferenceController extends DeveloperOptionsPreferenceController
++        implements Preference.OnPreferenceChangeListener, PreferenceControllerMixin {
++
++    private static final String PREF_KEY = "foxirom_privacy_sandbox";
++    private static final String KILL_SWITCH = "global_kill_switch";
++
++    public PrivacySandboxPreferenceController(Context context) {
++        super(context);
++    }
++
++    @Override
++    public String getPreferenceKey() {
++        return PREF_KEY;
++    }
++
++    @Override
++    public boolean onPreferenceChange(Preference preference, Object newValue) {
++        setOn((Boolean) newValue);
++        return true;
++    }
++
++    @Override
++    public void updateState(Preference preference) {
++        ((TwoStatePreference) preference).setChecked(
++                !DeviceConfig.getBoolean(NAMESPACE_ADSERVICES, KILL_SWITCH, true));
++        // It is the same for all users
++        preference.setEnabled(preference.isEnabled()
++                && mContext.getSystemService(UserManager.class).isAdminUser());
++    }
++
++    @Override
++    protected void onDeveloperOptionsSwitchEnabled() {
++        super.onDeveloperOptionsSwitchEnabled();
++        updateState(mPreference);
++    }
++
++    @Override
++    protected void onDeveloperOptionsSwitchDisabled() {
++        super.onDeveloperOptionsSwitchDisabled();
++        setOn(false);
++        ((TwoStatePreference) mPreference).setChecked(false);
++    }
++
++    private static void setOn(boolean on) {
++        set(NAMESPACE_ADSERVICES, KILL_SWITCH, !on);
++        set(NAMESPACE_ADSERVICES, "adservice_enabled", on);
++        set(NAMESPACE_ON_DEVICE_PERSONALIZATION, KILL_SWITCH, !on);
++        set(NAMESPACE_ON_DEVICE_PERSONALIZATION, "federated_compute_kill_switch", !on);
++    }
++
++    private static void set(String namespace, String name, boolean value) {
++        DeviceConfig.setProperty(namespace, name, Boolean.toString(value), /* makeDefault= */ false);
++    }
++}

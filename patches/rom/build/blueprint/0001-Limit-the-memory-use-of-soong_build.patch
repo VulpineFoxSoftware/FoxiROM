@@ -1,0 +1,20 @@
+Subject: [PATCH] Limit the memory use of soong_build
+
+Collect garbage earlier, so the build analysis fits into 32 GB of RAM.
+The ninja files are the same.
+---
+diff --git a/bootstrap/command.go b/bootstrap/command.go
+index e5f6862..79699c8 100644
+--- a/bootstrap/command.go
++++ b/bootstrap/command.go
+@@ -72,6 +72,10 @@ func RunBlueprint(args Args, stopBefore StopBefore, ctx *blueprint.Context, conf
+ 
+ 	if args.NoGC {
+ 		debug.SetGCPercent(-1)
++	} else {
++		// Go's default of 100 lets the heap grow to twice of what is in use. That is ~20 GB for a ROM, so a
++		// PC with 32 GB of RAM spends most of its time swapping.
++		debug.SetGCPercent(20)
+ 	}
+ 
+ 	if args.Cpuprofile != "" {

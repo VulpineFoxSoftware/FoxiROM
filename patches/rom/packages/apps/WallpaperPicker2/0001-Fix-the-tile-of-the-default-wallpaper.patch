@@ -1,0 +1,66 @@
+Subject: [PATCH] Fix the tile of the default wallpaper
+
+It was only one color when the list opened, because the image was loaded before the tile had a size.
+---
+diff --git a/src/com/android/wallpaper/asset/BuiltInWallpaperAsset.java b/src/com/android/wallpaper/asset/BuiltInWallpaperAsset.java
+index 91cdf80..4030f88 100755
+--- a/src/com/android/wallpaper/asset/BuiltInWallpaperAsset.java
++++ b/src/com/android/wallpaper/asset/BuiltInWallpaperAsset.java
+@@ -32,9 +32,15 @@ import android.os.Handler;
+ import android.os.Looper;
+ import android.widget.ImageView;
+ 
++import androidx.annotation.Nullable;
++
+ import com.bumptech.glide.Glide;
++import com.bumptech.glide.load.DataSource;
++import com.bumptech.glide.load.engine.GlideException;
+ import com.bumptech.glide.load.resource.drawable.DrawableTransitionOptions;
++import com.bumptech.glide.request.RequestListener;
+ import com.bumptech.glide.request.RequestOptions;
++import com.bumptech.glide.request.target.Target;
+ 
+ import java.util.concurrent.ExecutorService;
+ import java.util.concurrent.Executors;
+@@ -167,4 +173,41 @@ public final class BuiltInWallpaperAsset extends Asset {
+                 .transition(DrawableTransitionOptions.withCrossFade())
+                 .into(imageView);
+     }
++
++    // Glide waits until the view has a size. The base class doesn't, and then loads a single pixel.
++    @Override
++    public void loadDrawableWithTransition(Context context, ImageView imageView,
++            int transitionDurationMillis, @Nullable DrawableLoadedListener drawableLoadedListener,
++            int placeholderColor, @Nullable PermissionErrorListener permissionErrorListener) {
++        if (mBuiltInWallpaperGlideModel == null) {
++            mBuiltInWallpaperGlideModel =
++                    new WallpaperGlideModel(context.getApplicationContext(),
++                            WallpaperGlideModel.SOURCE_BUILT_IN);
++        }
++
++        Glide.with(context)
++                .asDrawable()
++                .load(mBuiltInWallpaperGlideModel)
++                .apply(RequestOptions.centerCropTransform()
++                        .placeholder(new ColorDrawable(placeholderColor)))
++                .transition(DrawableTransitionOptions.withCrossFade(transitionDurationMillis))
++                .addListener(new RequestListener<Drawable>() {
++                    @Override
++                    public boolean onLoadFailed(@Nullable GlideException e, Object model,
++                            Target<Drawable> target, boolean isFirstResource) {
++                        return false;
++                    }
++
++                    @Override
++                    public boolean onResourceReady(Drawable resource, Object model,
++                            Target<Drawable> target, DataSource dataSource,
++                            boolean isFirstResource) {
++                        if (drawableLoadedListener != null) {
++                            drawableLoadedListener.onDrawableLoaded();
++                        }
++                        return false;
++                    }
++                })
++                .into(imageView);
++    }
+ }

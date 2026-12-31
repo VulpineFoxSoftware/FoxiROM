@@ -1,0 +1,89 @@
+Subject: [PATCH] Explain why an app can't be uninstalled
+
+The default app for calls or messages is needed until the user chose another one. Needs 0001.
+---
+diff --git a/app/src/main/java/org/foxirom/setupwizard/Components.kt b/app/src/main/java/org/foxirom/setupwizard/Components.kt
+index ea173b4..214d276 100644
+--- a/app/src/main/java/org/foxirom/setupwizard/Components.kt
++++ b/app/src/main/java/org/foxirom/setupwizard/Components.kt
+@@ -5,6 +5,7 @@
+ package org.foxirom.setupwizard
+ 
+ import android.app.PendingIntent
++import android.app.role.RoleManager
+ import android.content.BroadcastReceiver
+ import android.content.Context
+ import android.content.Intent
+@@ -26,6 +27,7 @@ import android.net.Uri
+ import android.util.Base64
+ import android.util.Log
+ import android.util.Xml
++import com.android.internal.content.OptionalApps
+ import com.android.internal.pm.pkg.parsing.ParsingPackageUtils.PARSE_COLLECT_CERTIFICATES
+ import java.io.File
+ import java.io.IOException
+@@ -70,6 +72,9 @@ class Component(
+     val isRemote
+         get() = sources.isNotEmpty()
+ 
++    val isSystemApp
++        get() = apk == null && !isRemote
++
+     /** [icon] is only a placeholder, [Components.loadIcon] gets the real one. */
+     val canLoadIcon
+         get() = isRemote && !isInstalled
+@@ -202,10 +207,19 @@ class Components(private val context: Context) {
+ 
+     private fun InputStream.writeTo(file: File) = use { file.outputStream().use { output -> it.copyTo(output, BUFFER_SIZE) } }
+ 
++    /** The default app for calls or messages: the system only uninstalls it after the user chose another one. */
++    fun isNeeded(component: Component): Boolean {
++        // A switch in the developer options turns this off
++        if (!OptionalApps.areDefaultAppsProtected(context.contentResolver)) return false
++        val roleManager = context.getSystemService(RoleManager::class.java)
++        return listOf(RoleManager.ROLE_DIALER, RoleManager.ROLE_SMS).any {
++            component.isSystemApp && component.packageName in roleManager.getRoleHolders(it)
++        }
++    }
++
+     /** Also deletes the data of the app. A system app stays in the image, so it can be installed again. */
+     fun uninstall(component: Component) {
+-        val isSystemApp = component.apk == null && !component.isRemote
+-        await { installer.uninstall(component.packageName, if (isSystemApp) PackageManager.DELETE_SYSTEM_APP else 0, it) }
++        await { installer.uninstall(component.packageName, if (component.isSystemApp) PackageManager.DELETE_SYSTEM_APP else 0, it) }
+     }
+ 
+     private fun installRemote(component: Component, first: RemoteApp, onProgress: (Long, Long) -> Unit) {
+diff --git a/app/src/main/java/org/foxirom/setupwizard/ComponentsActivity.kt b/app/src/main/java/org/foxirom/setupwizard/ComponentsActivity.kt
+index f3bd7f2..0d0be97 100644
+--- a/app/src/main/java/org/foxirom/setupwizard/ComponentsActivity.kt
++++ b/app/src/main/java/org/foxirom/setupwizard/ComponentsActivity.kt
+@@ -311,6 +311,15 @@ class ComponentsActivity : BaseSetupWizardActivity() {
+     }
+ 
+     private fun confirmUninstall(component: Component) {
++        if (components.isNeeded(component)) {
++            MaterialAlertDialogBuilder(this)
++                .setTitle(R.string.foxirom_component_needed_title)
++                .setMessage(getString(R.string.foxirom_component_needed, component.label))
++                .setPositiveButton(R.string.ok) { _, _ -> load() }
++                .setOnCancelListener { load() }
++                .show()
++            return
++        }
+         MaterialAlertDialogBuilder(this)
+             .setTitle(getString(R.string.foxirom_component_uninstall_title, component.label))
+             .setMessage(R.string.foxirom_component_uninstall_message)
+diff --git a/app/src/main/res/values/foxi_strings.xml b/app/src/main/res/values/foxi_strings.xml
+index e926ae5..9a8c79c 100644
+--- a/app/src/main/res/values/foxi_strings.xml
++++ b/app/src/main/res/values/foxi_strings.xml
+@@ -32,6 +32,8 @@
+     <string name="foxirom_component_uninstall">Uninstall</string>
+     <string name="foxirom_component_uninstall_title">Uninstall <xliff:g id="app" example="Calendar">%1$s</xliff:g>?</string>
+     <string name="foxirom_component_uninstall_message">The data of this app will be deleted. You can install the app again at any time.</string>
++    <string name="foxirom_component_needed_title">Choose another app first</string>
++    <string name="foxirom_component_needed"><xliff:g id="app" example="Phone">%1$s</xliff:g> is your default app for calls or text messages. Without one, you would miss them. After you choose another one in Settings &gt; Apps &gt; Default apps, you can uninstall it.</string>
+     <string name="foxirom_component_failed">That didn\'t work: <xliff:g id="error" example="Not enough storage">%1$s</xliff:g></string>
+ 
+     <!-- LineageOS features -->

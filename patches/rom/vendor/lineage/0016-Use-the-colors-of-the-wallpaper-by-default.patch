@@ -1,0 +1,16 @@
+Subject: [PATCH] Use the colors of the wallpaper by default
+
+A new device had the teal of LineageOS, until the wallpaper changed or it restarted.
+---
+diff --git a/overlay/common/frameworks/base/core/res/res/values/config.xml b/overlay/common/frameworks/base/core/res/res/values/config.xml
+index b34eb8f..deaab3a 100644
+--- a/overlay/common/frameworks/base/core/res/res/values/config.xml
++++ b/overlay/common/frameworks/base/core/res/res/values/config.xml
+@@ -186,6 +186,6 @@
+          Color  - `home_wallpaper` (for color extraction) or a comma-separated list of
+                   hexadecimal int (#FFcc99,#aabbcc). -->
+     <string-array name="theming_defaults" translatable="false">
+-        <item>*|TONAL_SPOT|#63a3ad</item>
++        <item>*|TONAL_SPOT|home_wallpaper</item>
+     </string-array>
+ </resources>

@@ -1,0 +1,831 @@
+Subject: [PATCH] Install files with several APKs
+
+The package installer opens .apks, .apkm and .xapk files, and explains why it can't install an .aab. It only installs the
+APKs which the device needs (processor, screen), with all languages, and the OBB files of games. The dialog also shows
+the installed and the new version before an update.
+
+Normal APKs are installed as before. Only for phones and tablets, not for the older installer of TVs, watches and cars.
+SetupWizard 0001 uses the same code.
+---
+diff --git a/mime/java-res/vendor.mime.types b/mime/java-res/vendor.mime.types
+index afb8f9e..b29172f 100644
+--- a/mime/java-res/vendor.mime.types
++++ b/mime/java-res/vendor.mime.types
+@@ -39,3 +39,6 @@
+ #
+ # Add your custom mappings below this line (with no "#" at the start of the line):
+ 
++# Files with several APKs of one app, the package installer can open them
++application/vnd.android.package-archive apks apkm xapk aab
++
+diff --git a/packages/PackageInstaller/Android.bp b/packages/PackageInstaller/Android.bp
+index 8027634..61e73f8 100644
+--- a/packages/PackageInstaller/Android.bp
++++ b/packages/PackageInstaller/Android.bp
+@@ -86,6 +86,13 @@ filegroup {
+     ],
+ }
+ 
++// The setup wizard installs the same files
++filegroup {
++    name: "foxirom-apk-bundle",
++    srcs: ["src/org/foxirom/apkbundle/*.kt"],
++    visibility: ["//packages/apps/SetupWizard:__subpackages__"],
++}
++
+ android_app {
+     name: "PackageInstaller",
+     defaults: ["package_installer_defaults"],
+diff --git a/packages/PackageInstaller/AndroidManifest.xml b/packages/PackageInstaller/AndroidManifest.xml
+index ec18f49..ad7b29b 100644
+--- a/packages/PackageInstaller/AndroidManifest.xml
++++ b/packages/PackageInstaller/AndroidManifest.xml
+@@ -56,6 +56,22 @@
+                 <category android:name="android.intent.category.DEFAULT" />
+                 <data android:scheme="content" />
+                 <data android:mimeType="application/vnd.android.package-archive" />
++                <data android:mimeType="application/vnd.apkm" />
++                <data android:mimeType="application/xapk-package-archive" />
++            </intent-filter>
++            <!-- If the other app doesn't know the type of these files, but shows us their name -->
++            <intent-filter android:priority="1">
++                <action android:name="android.intent.action.VIEW" />
++                <action android:name="android.intent.action.INSTALL_PACKAGE" />
++                <category android:name="android.intent.category.DEFAULT" />
++                <data android:scheme="content" />
++                <data android:host="*" />
++                <data android:mimeType="application/octet-stream" />
++                <data android:mimeType="application/zip" />
++                <data android:pathSuffix=".aab" />
++                <data android:pathSuffix=".apkm" />
++                <data android:pathSuffix=".apks" />
++                <data android:pathSuffix=".xapk" />
+             </intent-filter>
+             <intent-filter android:priority="1">
+                 <action android:name="android.intent.action.INSTALL_PACKAGE" />
+diff --git a/packages/PackageInstaller/res/values/foxi_strings.xml b/packages/PackageInstaller/res/values/foxi_strings.xml
+new file mode 100644
+index 0000000..c1754d6
+--- /dev/null
++++ b/packages/PackageInstaller/res/values/foxi_strings.xml
+@@ -0,0 +1,11 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++     SPDX-License-Identifier: Apache-2.0
++-->
++<resources xmlns:xliff="urn:oasis:names:tc:xliff:document:1.2">
++    <string name="foxirom_current_version">Current version: <xliff:g id="version" example="1.2">%1$s</xliff:g></string>
++    <string name="foxirom_new_version">New version: <xliff:g id="version" example="1.3">%1$s</xliff:g></string>
++    <string name="foxirom_app_bundle">AAB files are only for uploading apps to app stores, Android can\'t install them. You need this app as an APK, APKS, APKM or XAPK file.</string>
++    <string name="foxirom_wrong_processor">This file doesn\'t contain the app for the processor of this device (<xliff:g id="processor" example="arm64-v8a">%1$s</xliff:g>).</string>
++    <string name="foxirom_extra_files_failed">The extra files of this app couldn\'t be copied, so it may not work. Is there enough free space?</string>
++</resources>
+diff --git a/packages/PackageInstaller/src/com/android/packageinstaller/v2/model/InstallRepository.kt b/packages/PackageInstaller/src/com/android/packageinstaller/v2/model/InstallRepository.kt
+index 49e2427..43e5027 100644
+--- a/packages/PackageInstaller/src/com/android/packageinstaller/v2/model/InstallRepository.kt
++++ b/packages/PackageInstaller/src/com/android/packageinstaller/v2/model/InstallRepository.kt
+@@ -79,6 +79,8 @@ import kotlinx.coroutines.Dispatchers
+ import kotlinx.coroutines.GlobalScope
+ import kotlinx.coroutines.Job
+ import kotlinx.coroutines.launch
++import kotlinx.coroutines.withContext
++import org.foxirom.apkbundle.ApkBundle
+ 
+ @SuppressLint("MissingPermission")
+ class InstallRepository(private val context: Context) : EventResultPersister.EventResultObserver {
+@@ -447,7 +449,10 @@ class InstallRepository(private val context: Context) : EventResultPersister.Eve
+                         resultIntent = Intent().putExtra(
+                             Intent.EXTRA_INSTALL_RESULT, PackageManager.INSTALL_FAILED_INVALID_APK
+                         ),
+-                        activityResultCode = Activity.RESULT_FIRST_USER
++                        activityResultCode = Activity.RESULT_FIRST_USER,
++                        errorDialogType =
++                            if (sessionStager!!.isBundle) DLG_PACKAGE_ERROR else DLG_NONE,
++                        errorMessage = sessionStager!!.errorMessage
+                     )
+                 }
+             }
+@@ -464,6 +469,7 @@ class InstallRepository(private val context: Context) : EventResultPersister.Eve
+     }
+ 
+     private fun cleanupStagingSession() {
++        sessionStager?.expansionFiles?.delete()
+         if (stagedSessionId > 0) {
+             try {
+                 packageInstaller.abandonSession(stagedSessionId)
+@@ -641,7 +647,8 @@ class InstallRepository(private val context: Context) : EventResultPersister.Eve
+                     intent.data
+                 } else {
+                     val stagedSessionInfo = packageInstaller.getSessionInfo(stagedSessionId)
+-                    Uri.fromFile(File(stagedSessionInfo?.resolvedBaseApkPath!!))
++                    Uri.fromFile(
++                        ApkBundle.findBase(File(stagedSessionInfo?.resolvedBaseApkPath!!)))
+                 }
+             // mOriginatingURI = mIntent.getParcelableExtra(Intent.EXTRA_ORIGINATING_URI);
+             // mReferrerURI = mIntent.getParcelableExtra(Intent.EXTRA_REFERRER);
+@@ -768,9 +775,33 @@ class InstallRepository(private val context: Context) : EventResultPersister.Eve
+         isAppUpdating = isAppUpdating(newPackageInfo)
+         val (existingUpdateOwner, requestedUpdateOwner) =
+             getUpdateOwners(newPackageInfo, userActionReason, isAppUpdating)
++        val (currentVersion, newVersion) =
++            if (isAppUpdating && scheme == ContentResolver.SCHEME_FILE) getVersions(newPackageInfo!!)
++            else Pair(null, null)
+ 
+         return InstallUserActionRequired(USER_ACTION_REASON_INSTALL_CONFIRMATION, appSnippet,
+-            isAppUpdating, existingUpdateOwner, requestedUpdateOwner)
++            isAppUpdating, existingUpdateOwner, requestedUpdateOwner,
++            currentVersion = currentVersion, newVersion = newVersion)
++    }
++
++    /** @return the installed and the new version, with the version codes if they have the same name */
++    private fun getVersions(newPkgInfo: PackageInfo): Pair<String?, String?> {
++        val current = try {
++            packageManager.getPackageInfo(newPkgInfo.packageName, 0)
++        } catch (e: PackageManager.NameNotFoundException) {
++            // Archived, or only its data is left
++            return Pair(null, null)
++        }
++        val versions = listOf(current, newPkgInfo)
++        val isNameEnough = versions.all { !it.versionName.isNullOrBlank() } &&
++            (current.versionName != newPkgInfo.versionName ||
++                current.longVersionCode == newPkgInfo.longVersionCode)
++        val (currentVersion, newVersion) = versions.map {
++            // An app can put anything in there
++            val name = it.versionName.orEmpty().replace(Regex("\\s+"), " ").trim().take(50)
++            if (isNameEnough) name else "$name (${it.longVersionCode})".trim()
++        }
++        return Pair(currentVersion, newVersion)
+     }
+ 
+     /**
+@@ -1149,6 +1180,7 @@ class InstallRepository(private val context: Context) : EventResultPersister.Eve
+         statusCode: Int,
+         legacyStatus: Int,
+         message: String?,
++        extraFilesFailed: Boolean = false,
+     ) {
+         if (localLogv) {
+             Log.i(
+@@ -1171,7 +1203,8 @@ class InstallRepository(private val context: Context) : EventResultPersister.Eve
+                 appSnippet,
+                 shouldReturnResult,
+                 isAppUpdating,
+-                resultIntent
++                resultIntent,
++                extraFilesFailed
+             )
+         } else {
+             // TODO (b/346655018): Use INSTALL_FAILED_ABORTED legacyCode in the condition
+@@ -1240,7 +1273,27 @@ class InstallRepository(private val context: Context) : EventResultPersister.Eve
+         serviceId: Int,
+         intent: Intent?
+     ) {
+-        setStageBasedOnResult(status, legacyStatus, message)
++        val files = sessionStager?.expansionFiles
++        val packageName = newPackageInfo?.packageName
++        if (status != PackageInstaller.STATUS_SUCCESS || files == null || packageName == null) {
++            files?.delete()
++            setStageBasedOnResult(status, legacyStatus, message)
++            return
++        }
++        GlobalScope.launch(Dispatchers.Main) {
++            val worked = withContext(Dispatchers.IO) {
++                try {
++                    ApkBundle.open(files)!!.use { it.installExpansionFiles(context, packageName) }
++                    true
++                } catch (e: Exception) {
++                    Log.e(LOG_TAG, "Could not install the OBB files", e)
++                    false
++                } finally {
++                    files.delete()
++                }
++            }
++            setStageBasedOnResult(status, legacyStatus, message, extraFilesFailed = !worked)
++        }
+     }
+ 
+     /** Override the callback method of the EventResultPersister.EventResultObserver */
+diff --git a/packages/PackageInstaller/src/com/android/packageinstaller/v2/model/InstallStages.kt b/packages/PackageInstaller/src/com/android/packageinstaller/v2/model/InstallStages.kt
+index df4e980..591e3c6 100644
+--- a/packages/PackageInstaller/src/com/android/packageinstaller/v2/model/InstallStages.kt
++++ b/packages/PackageInstaller/src/com/android/packageinstaller/v2/model/InstallStages.kt
+@@ -53,6 +53,9 @@ data class InstallUserActionRequired(
+     val requestedUpdateOwnerPackageName: CharSequence? = null,
+     val unknownSourcePackageName: String? = null,
+     val verificationInfo: PackageInstaller.DeveloperVerificationUserConfirmationInfo? = null,
++    /** Both are only there for an update */
++    val currentVersion: String? = null,
++    val newVersion: String? = null,
+ ) : InstallStage(STAGE_USER_ACTION_REQUIRED) {
+ 
+     val appIcon: Drawable?
+@@ -106,6 +109,8 @@ data class InstallSuccess(
+      * the newly installed / updated app if a launchable activity exists.
+      */
+     val resultIntent: Intent? = null,
++    /** The app is installed, but its OBB files are missing */
++    val extraFilesFailed: Boolean = false,
+ ) : InstallStage(STAGE_SUCCESS) {
+ 
+     val appIcon: Drawable?
+@@ -153,6 +158,8 @@ data class InstallAborted(
+     val resultIntent: Intent? = null,
+     val activityResultCode: Int = Activity.RESULT_CANCELED,
+     val errorDialogType: Int? = DLG_NONE,
++    /** For [DLG_PACKAGE_ERROR], if we know what is wrong with the file */
++    val errorMessage: String? = null,
+ ) : InstallStage(STAGE_ABORTED) {
+ 
+     companion object {
+diff --git a/packages/PackageInstaller/src/com/android/packageinstaller/v2/model/PackageUtil.kt b/packages/PackageInstaller/src/com/android/packageinstaller/v2/model/PackageUtil.kt
+index 605640b..4c4e18d 100644
+--- a/packages/PackageInstaller/src/com/android/packageinstaller/v2/model/PackageUtil.kt
++++ b/packages/PackageInstaller/src/com/android/packageinstaller/v2/model/PackageUtil.kt
+@@ -385,6 +385,16 @@ object PackageUtil {
+ 
+             appInfo.splitSourceDirs = splits
+             appInfo.splitPublicSourceDirs = splits
++        } else if (appInfo.splitNames == null && sourceFile.name == SPLIT_BASE_APK_SUFFIX) {
++            // An ApkBundle which isn't committed yet. The icon is often in one of the splits.
++            val splits = sourceFile.parentFile?.listFiles().orEmpty()
++                .filter { it != sourceFile && it.name.endsWith(SPLIT_APK_SUFFIX) }
++                .map { it.absolutePath }
++                .toTypedArray()
++            if (splits.isNotEmpty()) {
++                appInfo.splitSourceDirs = splits
++                appInfo.splitPublicSourceDirs = splits
++            }
+         }
+         return appInfo
+     }
+diff --git a/packages/PackageInstaller/src/com/android/packageinstaller/v2/model/SessionStager.kt b/packages/PackageInstaller/src/com/android/packageinstaller/v2/model/SessionStager.kt
+index 356fbd8..66bf132 100644
+--- a/packages/PackageInstaller/src/com/android/packageinstaller/v2/model/SessionStager.kt
++++ b/packages/PackageInstaller/src/com/android/packageinstaller/v2/model/SessionStager.kt
+@@ -20,13 +20,18 @@ import android.content.Context
+ import android.content.pm.PackageInstaller
+ import android.content.res.AssetFileDescriptor
+ import android.net.Uri
++import android.os.Build
+ import android.util.Log
+ import androidx.lifecycle.LiveData
+ import androidx.lifecycle.MutableLiveData
++import com.android.packageinstaller.R
++import com.android.packageinstaller.common.TemporaryFileManager
+ import com.android.packageinstaller.stats.PiaStagesLatencyTracker
++import java.io.File
+ import java.io.IOException
+ import kotlinx.coroutines.Dispatchers
+ import kotlinx.coroutines.withContext
++import org.foxirom.apkbundle.ApkBundle
+ 
+ class SessionStager internal constructor(
+     private val context: Context,
+@@ -45,12 +50,27 @@ class SessionStager internal constructor(
+ 
+     var isRunning = false
+ 
++    /** Whether the file has several APKs, even if we can't install them */
++    var isBundle = false
++        private set
++
++    /** What is wrong with the file, if we know it */
++    var errorMessage: String? = null
++        private set
++
++    /** A copy of the file, only if it has OBB files. They can't be installed before the app. */
++    var expansionFiles: File? = null
++        private set
++
+     suspend fun execute(): Boolean = withContext(Dispatchers.IO) {
+         isRunning = true
+         val pi: PackageInstaller = context.packageManager.packageInstaller
+         var sessionInfo: PackageInstaller.SessionInfo?
+         try {
+             val session = pi.openSession(stagedSessionId)
++            if (!isApk(pi) && stageBundle(session)) {
++                return@withContext pi.getSessionInfo(stagedSessionId)?.resolvedBaseApkPath != null
++            }
+             context.contentResolver.openInputStream(uri).use { instream ->
+                 session.setStagingProgress(0f)
+ 
+@@ -104,6 +124,79 @@ class SessionStager internal constructor(
+         }
+     }
+ 
++    private fun isApk(pi: PackageInstaller): Boolean =
++        try {
++            context.contentResolver.openFileDescriptor(uri, "r")?.use {
++                pi.readInstallInfo(it, uri.toString(), 0)
++            }
++            true
++        } catch (e: PackageInstaller.PackageParsingException) {
++            false
++        } catch (e: Exception) {
++            // It has to work like before if we can't find out
++            Log.w(LOG_TAG, "Could not look into the file", e)
++            true
++        }
++
++    /**
++     * Writes the APKs of an [ApkBundle] into the session.
++     *
++     * @return false if the file is something else
++     */
++    private fun stageBundle(session: PackageInstaller.Session): Boolean {
++        // To read a ZIP file we have to jump around in it, that isn't possible with every URI
++        val copy = TemporaryFileManager.getStagedFile(context)
++        try {
++            val sizeBytes = getContentSizeBytes()
++            // Copying it is the first half of the work
++            fun update(done: Long, total: Long, start: Float) {
++                if (!isRunning) throw IOException("Cancelled")
++                if (total > 0) {
++                    val fraction = start + done.toFloat() / total.toFloat() / 2
++                    session.setStagingProgress(fraction)
++                    _progress.postValue((fraction * 100).toInt())
++                }
++            }
++            _progress.postValue(if (sizeBytes > 0) 0 else -1)
++            val input = context.contentResolver.openInputStream(uri) ?: throw IOException("No file")
++            input.use {
++                copy.outputStream().use { output ->
++                    val buffer = ByteArray(1024 * 1024)
++                    var done = 0L
++                    while (true) {
++                        val count = input.read(buffer)
++                        if (count < 0) break
++                        output.write(buffer, 0, count)
++                        done += count
++                        update(done, sizeBytes, 0f)
++                    }
++                }
++            }
++            isBundle = true
++            val bundle = ApkBundle.open(copy)
++            if (bundle == null) {
++                isBundle = false
++                return false
++            }
++            piaLatencyTracker.setApkSize(bundle.size.toInt())
++            bundle.use {
++                it.writeTo(session) { done -> update(done, it.size, 0.5f) }
++                if (it.hasExpansionFiles) expansionFiles = copy
++            }
++            return true
++        } catch (e: ApkBundle.UnsupportedException) {
++            errorMessage = when (e.problem) {
++                ApkBundle.Problem.IS_APP_BUNDLE -> context.getString(R.string.foxirom_app_bundle)
++                ApkBundle.Problem.WRONG_PROCESSOR ->
++                    context.getString(R.string.foxirom_wrong_processor, Build.SUPPORTED_ABIS[0])
++                ApkBundle.Problem.NO_BASE_APK -> null
++            }
++            throw e
++        } finally {
++            if (expansionFiles == null) copy.delete()
++        }
++    }
++
+     fun cancel() {
+         isRunning = false
+     }
+diff --git a/packages/PackageInstaller/src/com/android/packageinstaller/v2/ui/fragments/InstallationFragment.java b/packages/PackageInstaller/src/com/android/packageinstaller/v2/ui/fragments/InstallationFragment.java
+index 9cd2852..0cccdcc 100644
+--- a/packages/PackageInstaller/src/com/android/packageinstaller/v2/ui/fragments/InstallationFragment.java
++++ b/packages/PackageInstaller/src/com/android/packageinstaller/v2/ui/fragments/InstallationFragment.java
+@@ -30,7 +30,9 @@ import android.content.pm.ResolveInfo;
+ import android.graphics.Typeface;
+ import android.os.Build;
+ import android.os.Bundle;
++import android.text.BidiFormatter;
+ import android.text.Html;
++import android.text.TextUtils;
+ import android.text.method.LinkMovementMethod;
+ import android.util.Log;
+ import android.view.View;
+@@ -248,7 +250,11 @@ public class InstallationFragment extends DialogFragment {
+         mCustomMessageTextView.setVisibility(View.VISIBLE);
+ 
+         // Set the message
+-        mCustomMessageTextView.setText(R.string.message_parse_failed);
++        if (installStage.getErrorMessage() != null) {
++            mCustomMessageTextView.setText(installStage.getErrorMessage());
++        } else {
++            mCustomMessageTextView.setText(R.string.message_parse_failed);
++        }
+ 
+         // Set the title
+         dialog.setTitle(R.string.title_cant_install_app);
+@@ -451,6 +457,11 @@ public class InstallationFragment extends DialogFragment {
+                 ? R.string.title_updated : R.string.title_installed;
+         dialog.setTitle(titleResId);
+ 
++        if (installStage.getExtraFilesFailed()) {
++            mCustomMessageTextView.setVisibility(View.VISIBLE);
++            mCustomMessageTextView.setText(R.string.foxirom_extra_files_failed);
++        }
++
+         // If there is an activity entry, show the positive button
+         final Intent resultIntent = installStage.getResultIntent();
+         boolean hasEntry = false;
+@@ -612,6 +623,21 @@ public class InstallationFragment extends DialogFragment {
+         }
+     }
+ 
++    /** Below the text which is already there, if there is one. */
++    private void showVersions(InstallUserActionRequired installStage, boolean hasText) {
++        if (installStage.getCurrentVersion() == null || installStage.getNewVersion() == null) {
++            return;
++        }
++        final BidiFormatter bidi = BidiFormatter.getInstance();
++        final String versions = getString(R.string.foxirom_current_version,
++                bidi.unicodeWrap(installStage.getCurrentVersion())) + "\n"
++                + getString(R.string.foxirom_new_version,
++                bidi.unicodeWrap(installStage.getNewVersion()));
++        mCustomMessageTextView.setText(hasText
++                ? TextUtils.concat(mCustomMessageTextView.getText(), "\n\n", versions) : versions);
++        mCustomMessageTextView.setVisibility(View.VISIBLE);
++    }
++
+     private void updateInstallConfirmationUI(Dialog dialog,
+             InstallUserActionRequired installStage) {
+         mCustomMessageTextView.setVisibility(View.GONE);
+@@ -647,6 +673,7 @@ public class InstallationFragment extends DialogFragment {
+                 title = getString(R.string.title_update);
+                 positiveBtnTextRes = R.string.button_update;
+             }
++            showVersions(installStage, isUpdateOwnerShip);
+         } else {
+             title = getString(R.string.title_install);
+             positiveBtnTextRes = R.string.button_install;
+diff --git a/packages/PackageInstaller/src/org/foxirom/apkbundle/ApkBundle.kt b/packages/PackageInstaller/src/org/foxirom/apkbundle/ApkBundle.kt
+new file mode 100644
+index 0000000..d8f6c19
+--- /dev/null
++++ b/packages/PackageInstaller/src/org/foxirom/apkbundle/ApkBundle.kt
+@@ -0,0 +1,240 @@
++/*
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++package org.foxirom.apkbundle
++
++import android.content.Context
++import android.content.pm.PackageInstaller
++import android.os.Build
++import android.os.Environment
++import android.os.storage.StorageManager
++import android.util.DisplayMetrics
++import android.util.Log
++import java.io.Closeable
++import java.io.File
++import java.io.IOException
++import java.io.InputStream
++import java.io.OutputStream
++import java.util.zip.ZipEntry
++import java.util.zip.ZipFile
++import org.json.JSONException
++import org.json.JSONObject
++
++/**
++ * A ZIP file with the APKs of one app:
++ * - .apks from bundletool, SAI and others
++ * - .apkm from APKMirror. Very old ones are encrypted, they are not a ZIP file and don't work.
++ * - .xapk from APKPure, which can also contain the big OBB files of games
++ *
++ * It only finds the APKs which this device needs, Android itself checks that they belong together.
++ */
++class ApkBundle
++private constructor(private val zip: ZipFile, private val apks: List<ZipEntry>, private val obbs: List<ZipEntry>) :
++    Closeable {
++
++    /** Of all APKs which get installed, in bytes. */
++    val size = apks.sumOf { it.size }
++
++    val hasExpansionFiles
++        get() = obbs.isNotEmpty()
++
++    /** The one with the name, the icon and the signature of the app. */
++    fun openBaseApk(): InputStream = zip.getInputStream(apks[0])
++
++    /**
++     * @param copies see [SessionOutput]
++     * @param onProgress gets the written bytes, can throw something to stop
++     */
++    fun writeTo(session: PackageInstaller.Session, copies: File? = null, onProgress: (Long) -> Unit = {}) {
++        var done = 0L
++        apks.forEachIndexed { i, apk ->
++            SessionOutput(session, if (i == 0) BASE_APK else "split$i.apk", apk.size, copies).use { output ->
++                zip.getInputStream(apk).use { input ->
++                    copy(input, output) {
++                        done += it
++                        onProgress(done)
++                    }
++                }
++            }
++        }
++    }
++
++    /** Copies the OBB files to the place where the app looks for them. It has to be installed already. */
++    fun installExpansionFiles(context: Context, packageName: String) {
++        val folder = File(Environment.getExternalStorageDirectory(), "$OBB_FOLDER/$packageName")
++        if (!folder.isDirectory && !folder.mkdirs()) throw IOException("Can't create $folder")
++        try {
++            for (obb in obbs) {
++                val match = OBB.matchEntire(obb.name)!!
++                if (match.groupValues[1] != packageName) throw IOException("${obb.name} is not for $packageName")
++                val file = File(folder, match.groupValues[2])
++                try {
++                    zip.getInputStream(obb).use { input -> file.outputStream().use { copy(input, it) {} } }
++                } catch (e: IOException) {
++                    // The app must not use one half of it
++                    file.delete()
++                    throw e
++                }
++            }
++        } finally {
++            // Otherwise the files belong to us, and the app can't open them. Not in the API, but allowed for our key.
++            val storage = context.getSystemService(StorageManager::class.java)
++            StorageManager::class.java.getMethod("fixupAppDir", File::class.java).invoke(storage, folder)
++        }
++    }
++
++    override fun close() = zip.close()
++
++    enum class Problem {
++        /** An .aab, which has no APKs at all. */
++        IS_APP_BUNDLE,
++        /** All its native code is for other processors. */
++        WRONG_PROCESSOR,
++        NO_BASE_APK,
++    }
++
++    class UnsupportedException(val problem: Problem) : IOException("Can't install this file: $problem")
++
++    companion object {
++        private const val TAG = "ApkBundle"
++        private const val BASE_APK = "base.apk"
++        private const val OBB_FOLDER = "Android/obb"
++        private const val BUFFER_SIZE = 1024 * 1024
++
++        private val OBB = Regex("$OBB_FOLDER/([A-Za-z0-9_.]+)/([^/]+\\.obb)")
++
++        /**
++         * An APK which is only for some devices: split_config.arm64_v8a.apk, config.xxhdpi.apk, or base-x86_64.apk
++         * from bundletool. The groups are the module, which can have splits of its own, and what it is for. There
++         * is nothing for languages: we install all of them, so the user can change the language later.
++         */
++        private val CONFIG = Regex("(.*?)(?:config\\.|-)([a-z0-9_]+?)(?:_\\d)?\\.apk", RegexOption.IGNORE_CASE)
++        private val ABIS = setOf("armeabi", "armeabi_v7a", "arm64_v8a", "x86", "x86_64", "riscv64", "mips", "mips64")
++        private val DENSITIES =
++            mapOf(
++                "ldpi" to DisplayMetrics.DENSITY_LOW,
++                "mdpi" to DisplayMetrics.DENSITY_MEDIUM,
++                "tvdpi" to DisplayMetrics.DENSITY_TV,
++                "hdpi" to DisplayMetrics.DENSITY_HIGH,
++                "xhdpi" to DisplayMetrics.DENSITY_XHIGH,
++                "xxhdpi" to DisplayMetrics.DENSITY_XXHIGH,
++                "xxxhdpi" to DisplayMetrics.DENSITY_XXXHIGH,
++            )
++
++        /** Types which websites and other apps use for these files, besides the one of APKs. */
++        val MIME_TYPES =
++            arrayOf(
++                "application/vnd.apkm",
++                "application/xapk-package-archive",
++                "application/octet-stream",
++                "application/zip",
++            )
++
++        /**
++         * @return null if this is something else, for example a normal APK
++         * @throws UnsupportedException if it is one, but not for this device
++         */
++        @Throws(IOException::class)
++        fun open(
++            file: File,
++            abis: List<String> = Build.SUPPORTED_ABIS.toList(),
++            density: Int = DisplayMetrics.DENSITY_DEVICE_STABLE,
++            sdk: Int = Build.VERSION.SDK_INT,
++        ): ApkBundle? {
++            val zip =
++                try {
++                    ZipFile(file)
++                } catch (e: IOException) {
++                    Log.i(TAG, "Not a ZIP file", e)
++                    return null
++                }
++            try {
++                val entries = zip.entries().asSequence().filter { !it.isDirectory }.associateBy { it.name }
++                if ("BundleConfig.pb" in entries) throw UnsupportedException(Problem.IS_APP_BUNDLE)
++                val all = entries.keys.filter { it.endsWith(".apk", ignoreCase = true) }
++                if ("AndroidManifest.xml" in entries || all.isEmpty()) {
++                    zip.close()
++                    return null
++                }
++                val listed = entries["toc.pb"]?.let { TableOfContents.read(zip.read(it), sdk) }.orEmpty()
++                val apks = choose(listed.filter { it in entries }.ifEmpty { all }, abis, density)
++                val base = findBase(apks, entries["manifest.json"]?.let { zip.read(it) })
++                Log.i(TAG, "Base APK $base of $apks")
++                return ApkBundle(
++                    zip,
++                    (listOf(base) + (apks - base)).map { entries.getValue(it) },
++                    entries.values.filter { OBB.matches(it.name) },
++                )
++            } catch (e: Exception) {
++                zip.close()
++                throw e
++            }
++        }
++
++        /** The base APK of a session which isn't committed yet. Android returns any of its APKs. */
++        @JvmStatic
++        fun findBase(apk: File): File = File(apk.parentFile, BASE_APK).takeIf { it.exists() } ?: apk
++
++        private fun choose(apks: List<String>, abis: List<String>, density: Int): List<String> {
++            val configs = apks.associateWith { CONFIG.matchEntire(it.substringAfterLast('/')) }
++            fun value(apk: String) = configs[apk]?.groupValues?.get(2)?.lowercase()
++            fun module(apk: String) = configs[apk]?.groupValues?.get(1)
++
++            val offered = apks.mapNotNull(::value).filter { it in ABIS }
++            // The first one is the best for this device
++            val abi = abis.map { it.replace('-', '_') }.firstOrNull { it in offered }
++            if (offered.isNotEmpty() && abi == null) throw UnsupportedException(Problem.WRONG_PROCESSOR)
++            // Android can make images smaller without losing quality, but not bigger
++            val best =
++                apks.filter { value(it) in DENSITIES }.groupBy(::module).values.map { splits ->
++                    val sorted = splits.sortedBy { DENSITIES[value(it)] }
++                    sorted.firstOrNull { DENSITIES.getValue(value(it)!!) >= density } ?: sorted.last()
++                }
++            return apks.filter {
++                when (value(it)) {
++                    in ABIS -> value(it) == abi
++                    in DENSITIES -> it in best
++                    else -> true
++                }
++            }
++        }
++
++        private fun findBase(apks: List<String>, manifest: ByteArray?): String {
++            fun find(name: String?) = apks.firstOrNull { it.substringAfterLast('/').equals(name, ignoreCase = true) }
++
++            find(BASE_APK)?.let { return it }
++            apks.firstOrNull { BUNDLETOOL_BASE.matches(it) }?.let { return it }
++            if (manifest != null) {
++                try {
++                    val json = JSONObject(String(manifest))
++                    val splits = json.optJSONArray("split_apks")
++                    for (i in 0 until (splits?.length() ?: 0)) {
++                        val split = splits!!.getJSONObject(i)
++                        if (split.optString("id") == "base") find(split.optString("file"))?.let { return it }
++                    }
++                    find(json.optString("package_name") + ".apk")?.let { return it }
++                } catch (e: JSONException) {
++                    Log.w(TAG, "Can't read manifest.json", e)
++                }
++            }
++            return apks.singleOrNull { !it.substringAfterLast('/').contains(SPLIT) }
++                ?: throw UnsupportedException(Problem.NO_BASE_APK)
++        }
++
++        private val BUNDLETOOL_BASE = Regex("splits/base-master(_\\d+)?\\.apk")
++        private val SPLIT = Regex("^split_|config\\.", RegexOption.IGNORE_CASE)
++
++        private fun ZipFile.read(entry: ZipEntry): ByteArray = getInputStream(entry).use { it.readBytes() }
++
++        private inline fun copy(input: InputStream, output: OutputStream, onProgress: (Int) -> Unit) {
++            val buffer = ByteArray(BUFFER_SIZE)
++            while (true) {
++                val count = input.read(buffer)
++                if (count < 0) break
++                output.write(buffer, 0, count)
++                onProgress(count)
++            }
++        }
++    }
++}
+diff --git a/packages/PackageInstaller/src/org/foxirom/apkbundle/SessionOutput.kt b/packages/PackageInstaller/src/org/foxirom/apkbundle/SessionOutput.kt
+new file mode 100644
+index 0000000..28b4dac
+--- /dev/null
++++ b/packages/PackageInstaller/src/org/foxirom/apkbundle/SessionOutput.kt
+@@ -0,0 +1,34 @@
++/*
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++package org.foxirom.apkbundle
++
++import android.content.pm.PackageInstaller
++import java.io.File
++import java.io.OutputStream
++
++/**
++ * Writes an APK into an install session.
++ *
++ * @param copies a folder which gets the same file, null if nobody needs it. Not every app may read a session.
++ */
++class SessionOutput(private val session: PackageInstaller.Session, name: String, size: Long, copies: File?) :
++    OutputStream() {
++
++    private val output = session.openWrite(name, 0, size)
++    private val copy = copies?.let { File(it, name).outputStream() }
++
++    override fun write(byte: Int) = write(byteArrayOf(byte.toByte()), 0, 1)
++
++    override fun write(buffer: ByteArray, offset: Int, count: Int) {
++        output.write(buffer, offset, count)
++        copy?.write(buffer, offset, count)
++    }
++
++    override fun close() {
++        copy.use {
++            output.use { session.fsync(it) }
++        }
++    }
++}
+diff --git a/packages/PackageInstaller/src/org/foxirom/apkbundle/TableOfContents.kt b/packages/PackageInstaller/src/org/foxirom/apkbundle/TableOfContents.kt
+new file mode 100644
+index 0000000..5259256
+--- /dev/null
++++ b/packages/PackageInstaller/src/org/foxirom/apkbundle/TableOfContents.kt
+@@ -0,0 +1,79 @@
++/*
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++package org.foxirom.apkbundle
++
++import java.io.IOException
++
++/**
++ * The toc.pb in an .apks file from bundletool. Such a file can contain the same app several times, for different
++ * versions of Android, and only this says which APKs belong together. The format is BuildApksResult in
++ * https://github.com/google/bundletool/blob/master/src/main/proto/commands.proto
++ */
++internal object TableOfContents {
++
++    private const val INSTALL_TIME = 1L
++
++    /** @return the paths of the APKs for this version of Android, empty if there are none */
++    @Throws(IOException::class)
++    fun read(data: ByteArray, sdk: Int): List<String> =
++        try {
++            val result = Message(data)
++            val variants =
++                result.messages(1).map { variant ->
++                    val minSdk = variant.message(1)?.message(1)?.message(1)?.message(1)?.number(1) ?: 0
++                    minSdk to variant.messages(2).flatMap(::paths).filter { it.startsWith("splits/") || '/' !in it }
++                }
++            val apks = variants.filter { (minSdk, paths) -> minSdk <= sdk && paths.isNotEmpty() }.maxByOrNull { it.first }
++            // Big files of games. The other ones are downloaded by the app when it needs them.
++            val assets =
++                result.messages(3).filter { it.message(1)?.number(4) == INSTALL_TIME }.flatMap(::paths)
++            if (apks == null) emptyList() else apks.second + assets
++        } catch (e: RuntimeException) {
++            // It ends too early, or has a wrong size in it
++            throw IOException("Broken toc.pb", e)
++        }
++
++    private fun paths(apkSet: Message) = apkSet.messages(2).mapNotNull { it.text(2) }
++
++    /** Just enough of protobuf for this file. */
++    private class Message(data: ByteArray) {
++        private val fields = mutableListOf<Pair<Int, Any>>()
++
++        init {
++            var position = 0
++            fun varint(): Long {
++                var value = 0L
++                for (shift in 0..63 step 7) {
++                    val byte = data[position++].toLong()
++                    value = value or ((byte and 0x7f) shl shift)
++                    if (byte >= 0) return value
++                }
++                throw IOException("Broken toc.pb")
++            }
++            while (position < data.size) {
++                val tag = varint().toInt()
++                when (tag and 7) {
++                    0 -> fields += (tag ushr 3) to varint()
++                    1 -> position += 8
++                    2 -> {
++                        val size = varint().toInt()
++                        fields += (tag ushr 3) to data.copyOfRange(position, Math.addExact(position, size))
++                        position += size
++                    }
++                    5 -> position += 4
++                    else -> throw IOException("Broken toc.pb")
++                }
++            }
++        }
++
++        fun messages(id: Int) = fields.filter { it.first == id }.mapNotNull { it.second as? ByteArray }.map(::Message)
++
++        fun message(id: Int) = messages(id).firstOrNull()
++
++        fun number(id: Int) = fields.firstOrNull { it.first == id }?.second as? Long
++
++        fun text(id: Int) = (fields.firstOrNull { it.first == id }?.second as? ByteArray)?.let { String(it) }
++    }
++}

@@ -1,0 +1,104 @@
+Subject: [PATCH] Uninstall optional apps instead of disabling them
+
+Needs the patch 0019 of frameworks/base.
+---
+diff --git a/src/com/android/settings/applications/appinfo/AppButtonsPreferenceController.java b/src/com/android/settings/applications/appinfo/AppButtonsPreferenceController.java
+index d84e0ec..17d483a 100644
+--- a/src/com/android/settings/applications/appinfo/AppButtonsPreferenceController.java
++++ b/src/com/android/settings/applications/appinfo/AppButtonsPreferenceController.java
+@@ -52,6 +52,7 @@ import androidx.annotation.VisibleForTesting;
+ import androidx.fragment.app.Fragment;
+ import androidx.preference.PreferenceScreen;
+ 
++import com.android.internal.content.OptionalApps;
+ import com.android.settings.R;
+ import com.android.settings.SettingsActivity;
+ import com.android.settings.Utils;
+@@ -247,7 +248,7 @@ public class AppButtonsPreferenceController extends BasePreferenceController imp
+                 return;
+             }
+             if (!showAdminSupportDialogIfRestricted(packageName)
+-                    && (mAppEntry.info.flags & ApplicationInfo.FLAG_SYSTEM) != 0) {
++                    && isBundled()) {
+                 if (mAppEntry.info.enabled && !isDisabledUntilUsed()) {
+                     showDialogInner(ButtonActionDialogFragment.DialogType.DISABLE);
+                 } else if (mAppEntry.info.enabled) {
+@@ -444,11 +445,14 @@ public class AppButtonsPreferenceController extends BasePreferenceController imp
+ 
+     @VisibleForTesting
+     void updateUninstallButton() {
+-        final boolean isBundled = (mAppEntry.info.flags & ApplicationInfo.FLAG_SYSTEM) != 0;
++        final boolean isBundled = isBundled();
+         boolean enabled = true;
+         if (isBundled) {
+             enabled = handleDisableable();
+         } else {
++            // It can be "Enable" from before
++            mButtonsPref.setButton2Text(R.string.uninstall_text)
++                    .setButton2Icon(R.drawable.ic_settings_delete);
+             if ((mPackageInfo.applicationInfo.flags & ApplicationInfo.FLAG_INSTALLED) == 0
+                     && mUserManager.getUsers().size() >= 2) {
+                 // When we have multiple users, there is a separate menu
+@@ -668,6 +672,18 @@ public class AppButtonsPreferenceController extends BasePreferenceController imp
+         return Utils.isSystemPackage(resources, pm, packageInfo);
+     }
+ 
++    /**
++     * Whether the user can only disable the app. Optional apps of the ROM can be uninstalled, unless
++     * they are disabled: then the button enables them.
++     */
++    private boolean isBundled() {
++        final ApplicationInfo info = mAppEntry.info;
++        return (info.flags & ApplicationInfo.FLAG_SYSTEM) != 0
++                && !(OptionalApps.contains(info.packageName)
++                        && (info.flags & ApplicationInfo.FLAG_INSTALLED) != 0
++                        && info.enabled && !isDisabledUntilUsed());
++    }
++
+     private boolean isDisabledUntilUsed() {
+         return mAppEntry.info.enabledSetting
+                 == PackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED;
+diff --git a/src/com/android/settings/spa/app/appinfo/AppDisableButton.kt b/src/com/android/settings/spa/app/appinfo/AppDisableButton.kt
+index a87a3c0..7652194 100644
+--- a/src/com/android/settings/spa/app/appinfo/AppDisableButton.kt
++++ b/src/com/android/settings/spa/app/appinfo/AppDisableButton.kt
+@@ -23,6 +23,7 @@ import androidx.compose.material.icons.outlined.HideSource
+ import androidx.compose.material3.Text
+ import androidx.compose.runtime.Composable
+ import androidx.compose.ui.res.stringResource
++import com.android.internal.content.OptionalApps
+ import com.android.settings.R
+ import com.android.settings.Utils
+ import com.android.settings.utils.HsuUtils
+@@ -52,7 +53,8 @@ class AppDisableButton(
+ 
+         return when {
+             app.enabled && !app.isDisabledUntilUsed -> {
+-                disableButton(app)
++                // Optional apps of the ROM can be uninstalled instead
++                if (OptionalApps.contains(app.packageName)) null else disableButton(app)
+             }
+ 
+             else -> enableButton()
+diff --git a/src/com/android/settings/spa/app/appinfo/AppUninstallButton.kt b/src/com/android/settings/spa/app/appinfo/AppUninstallButton.kt
+index 8cb2144..f2db62a 100644
+--- a/src/com/android/settings/spa/app/appinfo/AppUninstallButton.kt
++++ b/src/com/android/settings/spa/app/appinfo/AppUninstallButton.kt
+@@ -27,6 +27,7 @@ import androidx.compose.runtime.remember
+ import androidx.compose.ui.graphics.vector.ImageVector
+ import androidx.compose.ui.res.vectorResource
+ import androidx.lifecycle.compose.collectAsStateWithLifecycle
++import com.android.internal.content.OptionalApps
+ import com.android.settings.R
+ import com.android.settings.applications.specialaccess.deviceadmin.DeviceAdminAdd
+ import com.android.settingslib.spa.widget.button.ActionButton
+@@ -43,7 +44,8 @@ class AppUninstallButton(private val packageInfoPresenter: PackageInfoPresenter)
+ 
+     @Composable
+     fun getActionButton(app: ApplicationInfo): ActionButton? {
+-        if (app.isSystemApp || app.isInstantApp) return null
++        if (app.isInstantApp) return null
++        if (app.isSystemApp && !OptionalApps.contains(app.packageName)) return null
+         return uninstallButton(app)
+     }
+ 

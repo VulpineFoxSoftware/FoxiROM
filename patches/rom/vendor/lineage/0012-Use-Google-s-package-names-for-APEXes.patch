@@ -1,0 +1,34 @@
+Subject: [PATCH] Use Google's package names for APEXes
+
+Google signed ones can only replace an APEX with the same package name. Also allows the Play Store to update them.
+---
+diff --git a/config/common_mobile.mk b/config/common_mobile.mk
+index 68a0339..b597aa1 100644
+--- a/config/common_mobile.mk
++++ b/config/common_mobile.mk
+@@ -92,6 +92,10 @@ PRODUCT_PACKAGES += \
+ PRODUCT_PACKAGES += \
+     google-apex-keys.txt
+ 
++# Also needs the same package names. The APEX names and paths don't change.
++PRODUCT_MANIFEST_PACKAGE_NAME_OVERRIDES += \
++    $(shell awk '/^com/ {print $$1 ":" $$2}' vendor/lineage/google-names/google-apex-keys.txt)
++
+ PRODUCT_ARTIFACT_PATH_REQUIREMENT_ALLOWED_LIST += \
+     system/priv-app/DocumentsUIGoogle/% \
+     system/priv-app/GooglePackageInstaller/%
+diff --git a/play-services/play-services.xml b/play-services/play-services.xml
+index 5b872a2..393b0fb 100644
+--- a/play-services/play-services.xml
++++ b/play-services/play-services.xml
+@@ -13,6 +13,10 @@
+     <library name="com.google.android.dialer.support"
+         file="/system/framework/com.google.android.dialer.support.jar" />
+ 
++    <!-- Google Play system updates (APEX). The system also checks the signature of the updates, and the switch in
++         the developer options. -->
++    <whitelisted-staged-installer package="com.android.vending" isModulesInstaller="true" />
++
+     <!-- Push messages -->
+     <allow-implicit-broadcast action="com.google.android.c2dm.intent.RECEIVE" />
+     <allow-in-power-save package="com.google.android.gms" />

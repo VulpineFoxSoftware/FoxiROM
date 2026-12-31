@@ -1,0 +1,67 @@
+Subject: [PATCH] Add a property for the recents app
+
+Only Settings can change it.
+---
+diff --git a/common/private/platform_app.te b/common/private/platform_app.te
+index 86e4708..8ced497 100644
+--- a/common/private/platform_app.te
++++ b/common/private/platform_app.te
+@@ -6,3 +6,6 @@ hal_client_domain(platform_app, hal_lineage_livedisplay)
+ 
+ # Allow PowerShare HAL service to be found
+ hal_client_domain(platform_app, hal_lineage_powershare)
++
++# Allow SystemUI to read the recents app
++get_prop(platform_app, foxirom_recents_prop)
+diff --git a/common/private/property.te b/common/private/property.te
+index a3d47eb..27cf112 100644
+--- a/common/private/property.te
++++ b/common/private/property.te
+@@ -11,5 +11,8 @@ system_internal_prop(custom_version_prop)
+ # Google signed APEXes
+ system_internal_prop(google_apex_prop)
+ 
++# Recents app
++system_internal_prop(foxirom_recents_prop)
++
+ # Recovery update
+ system_internal_prop(recovery_update_prop)
+diff --git a/common/private/property_contexts b/common/private/property_contexts
+index 22cdc34..1de0acb 100644
+--- a/common/private/property_contexts
++++ b/common/private/property_contexts
+@@ -30,6 +30,9 @@ ro.config.force_multi_window           u:object_r:exported_config_prop:s0 exact
+ # Google signed APEXes
+ persist.sys.foxirom.allow_google_apex  u:object_r:google_apex_prop:s0 exact bool
+ 
++# Recents app
++persist.sys.foxirom.recents_app        u:object_r:foxirom_recents_prop:s0 exact string
++
+ # NFC
+ persist.vendor.nfc.config_file_name     u:object_r:vendor_persist_nfc_prop:s0 exact string
+ persist.vendor.nfc.fw_file_name         u:object_r:vendor_persist_nfc_prop:s0 exact string
+diff --git a/common/private/system_app.te b/common/private/system_app.te
+index ca0a312..bc34b1a 100644
+--- a/common/private/system_app.te
++++ b/common/private/system_app.te
+@@ -10,6 +10,9 @@ get_prop(system_app, vendor_security_patch_level_prop)
+ # Allow Settings to allow Google signed APEXes
+ set_prop(system_app, google_apex_prop)
+ 
++# Allow Settings to change the recents app
++set_prop(system_app, foxirom_recents_prop)
++
+ # Allow access to the HALs
+ hal_client_domain(system_app, hal_lineage_livedisplay)
+ hal_client_domain(system_app, hal_lineage_touch)
+diff --git a/common/private/system_server.te b/common/private/system_server.te
+index 359ee10..b8589c1 100644
+--- a/common/private/system_server.te
++++ b/common/private/system_server.te
+@@ -17,3 +17,6 @@ set_prop(system_server, xtra_control_prop)
+ 
+ # Allow system_server to read if Google signed APEXes are allowed
+ get_prop(system_server, google_apex_prop)
++
++# Allow system_server to read the recents app
++get_prop(system_server, foxirom_recents_prop)

@@ -1,0 +1,148 @@
+Subject: [PATCH] Let lists disappear behind the button
+
+The list was cut off in a straight line above the button at the bottom. Now it goes behind it, like behind the search bar
+of the settings. For all list pages of the setup wizard, the settings and work profiles, if they have one wide button.
+---
+diff --git a/main/src/com/google/android/setupdesign/FooterBackground.java b/main/src/com/google/android/setupdesign/FooterBackground.java
+new file mode 100644
+index 0000000..3f89b0e
+--- /dev/null
++++ b/main/src/com/google/android/setupdesign/FooterBackground.java
+@@ -0,0 +1,80 @@
++/*
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++package com.google.android.setupdesign;
++
++import android.graphics.Canvas;
++import android.graphics.Paint;
++import android.graphics.PixelFormat;
++import android.graphics.drawable.ColorDrawable;
++import android.view.View;
++import android.widget.Button;
++import android.widget.LinearLayout;
++import androidx.annotation.Nullable;
++
++/**
++ * Lets a list disappear behind the button of the footer, instead of cutting it off above. The footer
++ * starts at the middle of the button, where the button hides this edge. With several or narrow
++ * buttons it is a normal background, because the edge would be visible next to them.
++ *
++ * <p>It is a {@link ColorDrawable}, so {@link View#setBackgroundColor} only changes its color.
++ */
++class FooterBackground extends ColorDrawable {
++
++  private final LinearLayout footer;
++  private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
++
++  FooterBackground(LinearLayout footer) {
++    this.footer = footer;
++  }
++
++  /** The only button, if it is almost as wide as the footer. */
++  @Nullable
++  static View findWideButton(LinearLayout footer) {
++    View button = null;
++    for (int i = 0; i < footer.getChildCount(); i++) {
++      View child = footer.getChildAt(i);
++      if (child instanceof Button && child.getVisibility() == View.VISIBLE) {
++        if (button != null) {
++          return null;
++        }
++        button = child;
++      }
++    }
++    boolean isWide =
++        button != null && button.getMeasuredWidth() * 5L >= footer.getMeasuredWidth() * 4L;
++    return isWide ? button : null;
++  }
++
++  @Override
++  public void draw(Canvas canvas) {
++    View button = findWideButton(footer);
++    if (button == null) {
++      super.draw(canvas);
++      return;
++    }
++    paint.setColor(getColor());
++    float radius = button.getHeight() / 2f;
++    canvas.drawRect(
++        getBounds().left,
++        button.getTop() + radius,
++        getBounds().right,
++        getBounds().bottom,
++        paint);
++    // A disabled button is transparent, the list must not be visible through it
++    canvas.drawRoundRect(
++        button.getLeft(),
++        button.getTop(),
++        button.getRight(),
++        button.getBottom(),
++        radius,
++        radius,
++        paint);
++  }
++
++  @Override
++  public int getOpacity() {
++    return PixelFormat.TRANSLUCENT;
++  }
++}
+diff --git a/main/src/com/google/android/setupdesign/GlifLayout.java b/main/src/com/google/android/setupdesign/GlifLayout.java
+index bbaa143..f39ca49 100644
+--- a/main/src/com/google/android/setupdesign/GlifLayout.java
++++ b/main/src/com/google/android/setupdesign/GlifLayout.java
+@@ -852,14 +852,31 @@ public class GlifLayout extends PartnerCustomizationLayout {
+     updateBackgroundColor(isBottom);
+   }
+ 
++  /** Whether the content is also drawn behind the footer, which then only has to hide a part of it. */
++  protected boolean isContentBehindFooter() {
++    return false;
++  }
++
+   private void updateBackgroundColor(boolean isBottom) {
+     FooterBarMixin footerBarMixin = getMixin(FooterBarMixin.class);
+     SystemNavBarMixin systemNavBarMixin = getMixin(SystemNavBarMixin.class);
+     if (footerBarMixin != null) {
+       LinearLayout footerContainer = footerBarMixin.getButtonContainer();
+       if (footerContainer != null) {
+-        int backgroundColor =
+-            isBottom ? getFooterBackgroundColor() : getFooterBarMoreToScrollBackgroundColor();
++        int backgroundColor;
++        if (isContentBehindFooter() && FooterBackground.findWideButton(footerContainer) != null) {
++          // The color of the page, so that only the button is visible.
++          backgroundColor = getFooterBackgroundColor();
++          if (backgroundColor == Color.TRANSPARENT) {
++            backgroundColor = getContentBackgroundColorFromStyle();
++          }
++          if (!(footerContainer.getBackground() instanceof FooterBackground)) {
++            footerContainer.setBackground(new FooterBackground(footerContainer));
++          }
++        } else {
++          backgroundColor =
++              isBottom ? getFooterBackgroundColor() : getFooterBarMoreToScrollBackgroundColor();
++        }
+         footerContainer.setBackgroundColor(backgroundColor);
+         if (systemNavBarMixin != null) {
+           systemNavBarMixin.setSystemNavBarBackground(backgroundColor);
+diff --git a/main/src/com/google/android/setupdesign/GlifRecyclerLayout.java b/main/src/com/google/android/setupdesign/GlifRecyclerLayout.java
+index 69571ca..171b873 100644
+--- a/main/src/com/google/android/setupdesign/GlifRecyclerLayout.java
++++ b/main/src/com/google/android/setupdesign/GlifRecyclerLayout.java
+@@ -96,6 +96,14 @@ public class GlifRecyclerLayout extends GlifLayout {
+     initBackButton();
+   }
+ 
++  @Override
++  protected boolean isContentBehindFooter() {
++    ViewGroup.LayoutParams params = getRecyclerView().getLayoutParams();
++    return isGlifExpressiveEnabled()
++        && params instanceof ViewGroup.MarginLayoutParams
++        && ((ViewGroup.MarginLayoutParams) params).bottomMargin < 0;
++  }
++
+   private boolean canWholeViewsScrollDown(ScrollView headerScrollView, RecyclerView recyclerView) {
+     if (headerScrollView == null && recyclerView == null) {
+       // No views to scroll down.

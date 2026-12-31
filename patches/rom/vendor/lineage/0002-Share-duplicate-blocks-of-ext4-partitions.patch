@@ -1,0 +1,19 @@
+Subject: [PATCH] Share duplicate blocks of ext4 partitions
+
+For devices and partitions which don't use EROFS. Needs no change of the device tree or the kernel, saves space
+and makes the partition read-only, also for root.
+---
+diff --git a/config/BoardConfigLineage.mk b/config/BoardConfigLineage.mk
+index 94564ae..d435324 100644
+--- a/config/BoardConfigLineage.mk
++++ b/config/BoardConfigLineage.mk
+@@ -4,6 +4,9 @@
+ # build-manifest.xml
+ BUILD_BROKEN_SRC_DIR_RW_ALLOWLIST := $(abspath .repo/manifests.git)
+ 
++# Store equal blocks of read-only ext4 partitions only once. The kernel refuses to mount such a partition writable.
++BOARD_EXT4_SHARE_DUP_BLOCKS ?= true
++
+ # Recovery
+ BOARD_USES_FULL_RECOVERY_IMAGE ?= true
+

@@ -1,0 +1,40 @@
+Subject: [PATCH] Don't fail on overlayfs
+
+Folders of the lower layer can't be renamed there. Remove the old metrics folder directly instead.
+---
+diff --git a/ui/execution_metrics/execution_metrics.go b/ui/execution_metrics/execution_metrics.go
+index e938599..2d7e23c 100644
+--- a/ui/execution_metrics/execution_metrics.go
++++ b/ui/execution_metrics/execution_metrics.go
+@@ -33,12 +33,14 @@ package execution_metrics
+ 
+ import (
+ 	"context"
++	"errors"
+ 	"io/fs"
+ 	"maps"
+ 	"os"
+ 	"path/filepath"
+ 	"slices"
+ 	"sync"
++	"syscall"
+ 
+ 	"android/soong/ui/logger"
+ 
+@@ -109,8 +111,14 @@ func (c *ExecutionMetrics) Start() {
+ 		if err = os.RemoveAll(tmpDir); err != nil {
+ 			c.logger.Fatalf("Failed to remove %s: %v", tmpDir, err)
+ 		}
+-		if err = os.Rename(c.MetricsAggregationDir, tmpDir); err != nil {
+-			c.logger.Fatalf("Failed to rename %s to %s: %v", c.MetricsAggregationDir, tmpDir)
++		err = os.Rename(c.MetricsAggregationDir, tmpDir)
++		if errors.Is(err, syscall.EXDEV) {
++			// overlayfs can't rename folders of its lower layer. Renaming only moves the slow
++			// removal to the background, so remove it right here.
++			err = os.RemoveAll(c.MetricsAggregationDir)
++		}
++		if err != nil {
++			c.logger.Fatalf("Failed to rename or remove %s: %v", c.MetricsAggregationDir, err)
+ 		}
+ 	}
+ 	if err := os.MkdirAll(c.MetricsAggregationDir, 0777); err != nil {

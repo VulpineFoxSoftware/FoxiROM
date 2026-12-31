@@ -1,0 +1,55 @@
+Subject: [PATCH] Add an icon for the permission for root
+
+Without it the settings show a generic one. Needs 0026.
+---
+diff --git a/core/res/res/drawable/foxirom_ic_root.xml b/core/res/res/drawable/foxirom_ic_root.xml
+new file mode 100644
+index 000000000..87489a938
+--- /dev/null
++++ b/core/res/res/drawable/foxirom_ic_root.xml
+@@ -0,0 +1,16 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++     SPDX-License-Identifier: Apache-2.0
++-->
++<!-- The # of a root shell -->
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:tint="?android:attr/colorControlNormal"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:fillColor="@android:color/white"
++        android:fillType="evenOdd"
++        android:pathData="M8,4H10V8H14V4H16V8H20V10H16V14H20V16H16V20H14V16H10V20H8V16H4V14H8V10H4V8H8ZM10,10V14H14V10Z" />
++</vector>
+diff --git a/core/res/res/values/symbols.xml b/core/res/res/values/symbols.xml
+index 173ef68e5..e7299621b 100644
+--- a/core/res/res/values/symbols.xml
++++ b/core/res/res/values/symbols.xml
+@@ -6627,6 +6627,7 @@
+   <!-- Disable the Video Capability over IWLAN when Wi-Fi Calling is turned off  -->
+   <java-symbol type="bool" name="config_disable_video_capability_when_wfc_off" />
+   <!-- Root -->
++  <java-symbol type="drawable" name="foxirom_ic_root" />
+   <java-symbol type="string" name="foxirom_permission_root" />
+   <java-symbol type="string" name="foxirom_permission_root_description" />
+   </resources>
+diff --git a/services/permission/java/com/android/server/permission/access/permission/HiddenPermissions.kt b/services/permission/java/com/android/server/permission/access/permission/HiddenPermissions.kt
+index 4b3d38982..32fbaf64b 100644
+--- a/services/permission/java/com/android/server/permission/access/permission/HiddenPermissions.kt
++++ b/services/permission/java/com/android/server/permission/access/permission/HiddenPermissions.kt
+@@ -62,9 +62,11 @@ object HiddenPermissions {
+             androidPackage.permissions
+         }
+ 
+-    /** The texts for the dialog and the settings, in the current language. */
++    /** The icon and the texts for the dialog and the settings, in the current language. */
+     fun addTexts(permissionInfo: PermissionInfo, context: Context) {
+         if (permissionInfo.name == RootPermission.NAME) {
++            // Every app can load drawables of the system, also the package which owns the permission
++            permissionInfo.icon = R.drawable.foxirom_ic_root
+             permissionInfo.nonLocalizedLabel = context.getText(R.string.foxirom_permission_root)
+             permissionInfo.nonLocalizedDescription =
+                 context.getText(R.string.foxirom_permission_root_description)

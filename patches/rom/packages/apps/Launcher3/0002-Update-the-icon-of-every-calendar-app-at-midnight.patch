@@ -1,0 +1,41 @@
+Subject: [PATCH] Update the icon of every calendar app at midnight
+
+Belongs to the patch 0002 of frameworks/libs/systemui.
+---
+diff --git a/src/com/android/launcher3/icons/IconChangeTracker.kt b/src/com/android/launcher3/icons/IconChangeTracker.kt
+index e96aade..9af2032 100644
+--- a/src/com/android/launcher3/icons/IconChangeTracker.kt
++++ b/src/com/android/launcher3/icons/IconChangeTracker.kt
+@@ -49,14 +49,17 @@ constructor(
+     lifecycleTracker: DaggerSingletonTracker,
+ ) {
+ 
+-    private val calendar = context.parseComponentOrNull(R.string.calendar_component_name)
++    private val calendars =
++        context.parseComponentOrNull(R.string.calendar_component_name)?.let {
++            CalendarIcons(context, it)
++        }
+     private val clock = context.parseComponentOrNull(R.string.clock_component_name)
+ 
+     private val _changes = MutableListenableStream<PackageUserKey>()
+     val changes = _changes.asListenable()
+ 
+     init {
+-        if (calendar != null || clock != null) {
++        if (calendars != null || clock != null) {
+             val receiver =
+                 SimpleBroadcastReceiver(context = context, executor = executor) { handleIntent(it) }
+             receiver.register(
+@@ -79,8 +82,10 @@ constructor(
+     }
+ 
+     private fun dispatchCalendarIconChanged() {
+-        if (calendar != null)
+-            userCache.userProfiles.forEach { notifyIconChanged(calendar.packageName, it) }
++        val packages = calendars?.getPackages() ?: return
++        userCache.userProfiles.forEach { user ->
++            packages.forEach { notifyIconChanged(it, user) }
++        }
+     }
+ 
+     /** Notifies icon change event for [packageName] corresponding to [user] */

@@ -1,0 +1,80 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Our own translations, they are used before all others. Write \' instead of ', and
+     &#160; for the space before ? ! : ; so that it doesn't start a new line. If the English text of the ROM changes,
+     make-source.sh says so and doesn't use the translation until "english" is right again. -->
+<resources xmlns:xliff="urn:oasis:names:tc:xliff:document:1.2">
+    <res path="frameworks/base/core/res/res">
+        <string name="foxirom_permission_root" english="Root access">Accès root</string>
+        <string name="foxirom_permission_root_description" english="get full control of this device (root)">prendre le contrôle total de cet appareil (root)</string>
+    </res>
+    <res path="frameworks/base/packages/PackageInstaller/res">
+        <string name="foxirom_current_version" english="Current version: %1$s">Version actuelle&#160;: %1$s</string>
+        <string name="foxirom_new_version" english="New version: %1$s">Nouvelle version&#160;: %1$s</string>
+        <string name="foxirom_app_bundle" english="AAB files are only for uploading apps to app stores, Android can't install them. You need this app as an APK, APKS, APKM or XAPK file.">Les fichiers AAB servent seulement à envoyer des applications aux boutiques d\'applications, Android ne peut pas les installer. Il vous faut cette application sous forme de fichier APK, APKS, APKM ou XAPK.</string>
+        <string name="foxirom_wrong_processor" english="This file doesn't contain the app for the processor of this device (%1$s).">Ce fichier ne contient pas l\'application pour le processeur de cet appareil (%1$s).</string>
+        <string name="foxirom_extra_files_failed" english="The extra files of this app couldn't be copied, so it may not work. Is there enough free space?">Les fichiers supplémentaires de cette application n\'ont pas pu être copiés, elle risque donc de ne pas fonctionner. Y a-t-il assez d\'espace libre&#160;?</string>
+        <string name="foxirom_uninstall_default_app_title" english="Choose another app first">Choisissez d\'abord une autre application</string>
+        <string name="foxirom_uninstall_default_app" english="This is your default app for calls or text messages. Without one, you would miss them. After you choose another one in Settings &gt; Apps &gt; Default apps, you can uninstall this app.">C\'est votre application par défaut pour les appels ou les SMS. Sans elle, vous ne les recevriez plus. Après en avoir choisi une autre dans Paramètres &gt; Applications &gt; Applications par défaut, vous pourrez désinstaller celle-ci.</string>
+    </res>
+    <res path="frameworks/base/packages/SystemUI/res">
+        <string name="foxirom_recents_app_failed" english="%1$s stopped working as the recents app, so %2$s takes over.">%1$s ne fonctionne plus pour les applis récentes, %2$s prend donc le relais.</string>
+    </res>
+    <res path="packages/apps/AudioFX/res">
+        <string name="foxirom_audiofx_summary" english="Equalizer and sound effects">Égaliseur et effets sonores</string>
+    </res>
+    <res path="packages/apps/SetupWizard/app/src/main/res">
+        <string name="foxirom_components" english="Optional apps">Applications facultatives</string>
+        <string name="foxirom_components_summary" english="Install or uninstall apps of this system, or from the internet">Installer ou désinstaller des applications de ce système ou d\'Internet</string>
+        <string name="foxirom_components_description" english="Only the apps which you turn on get installed. Some are a part of the system, others are downloaded. You can change this later in Settings &gt; Apps.">Seules les applications que vous activez sont installées. Certaines font partie du système, d\'autres sont téléchargées. Vous pourrez modifier ce choix plus tard dans Paramètres &gt; Applications.</string>
+        <string name="foxirom_component_search" english="Search apps">Rechercher des applis</string>
+        <string name="foxirom_component_search_clear" english="Clear search">Effacer la recherche</string>
+        <string name="foxirom_component_search_empty" english="No apps found">Aucune appli trouvée</string>
+        <string name="foxirom_component_gms" english="Replaces Google Play services, which many apps need, for example for push messages or maps">Remplace les services Google Play, dont de nombreuses applications ont besoin, par exemple pour les notifications push ou les cartes</string>
+        <string name="foxirom_component_vending" english="For apps which check if the Play Store is there. Leave it out if you want to install Google's Play Store.">Pour les applications qui vérifient la présence du Play Store. Ne l\'installez que si vous voulez&#160;!</string>
+        <string name="foxirom_component_online" english="From the internet">Depuis Internet</string>
+        <string name="foxirom_component_offline" english="Needs an internet connection">Nécessite une connexion Internet</string>
+        <string name="foxirom_component_file_title" english="Can't download %1$s">Impossible de télécharger %1$s</string>
+        <string name="foxirom_component_file_message" english="If you have a file of this app (APK, APKS, APKM or XAPK), you can install it from there. It must have the signature of the original app.">Si vous avez un fichier de cette application (APK, APKS, APKM ou XAPK), vous pouvez l\'installer à partir de celui-ci. Il doit avoir la signature de l\'application d\'origine.</string>
+        <string name="foxirom_component_file_choose" english="Choose file">Choisir un fichier</string>
+        <string name="foxirom_component_file_aab" english="AAB files are only for uploading apps to app stores, Android can't install them. You need this app as an APK, APKS, APKM or XAPK file.">Les fichiers AAB servent seulement à envoyer des applications aux boutiques d\'applications, Android ne peut pas les installer. Il vous faut cette application sous forme de fichier APK, APKS, APKM ou XAPK.</string>
+        <string name="foxirom_component_file_processor" english="This file doesn't contain the app for the processor of this device.">Ce fichier ne contient pas l\'application pour le processeur de cet appareil.</string>
+        <string name="foxirom_component_offline_title" english="Connect to the internet?">Se connecter à Internet&#160;?</string>
+        <string name="foxirom_component_offline_message" english="Some of these apps have to be downloaded. You can also download them later.">Certaines de ces applications doivent être téléchargées. Vous pouvez aussi les télécharger plus tard.</string>
+        <string name="foxirom_component_icons" english="Download app icons">Télécharger les icônes des applications</string>
+        <string name="foxirom_component_icons_summary" english="They come from the same servers as the apps, for example Google Play. These servers then get your IP address, and Google also gets a description of this device.">Elles viennent des mêmes serveurs que les applications, par exemple Google Play. Ces serveurs reçoivent alors votre adresse IP, et Google reçoit aussi une description de cet appareil.</string>
+        <string name="foxirom_component_connect" english="Connect">Se connecter</string>
+        <string name="foxirom_component_install" english="Install">Installer</string>
+        <string name="foxirom_component_install_title" english="Install %1$s?">Installer %1$s&#160;?</string>
+        <string name="foxirom_component_download" english="It will be downloaded from %1$s.">L\'application sera téléchargée depuis %1$s.</string>
+        <string name="foxirom_component_download_size" english="It will be downloaded from %1$s (%2$s).">L\'application sera téléchargée depuis %1$s (%2$s).</string>
+        <string name="foxirom_component_metered" english="This connection may cost extra or have a limit, for example mobile data.">Cette connexion peut être payante ou limitée, par exemple avec les données mobiles.</string>
+        <string name="foxirom_component_replaces" english="This uninstalls %1$s and deletes its data. Only one of them can be installed.">Cela désinstalle %1$s et supprime ses données. Une seule des deux applications peut être installée.</string>
+        <string name="foxirom_component_downloading" english="Downloading: %1$s">Téléchargement&#160;: %1$s</string>
+        <string name="foxirom_component_update" english="Update %1$s">Mettre à jour %1$s</string>
+        <string name="foxirom_component_uninstall" english="Uninstall">Désinstaller</string>
+        <string name="foxirom_component_uninstall_title" english="Uninstall %1$s?">Désinstaller %1$s&#160;?</string>
+        <string name="foxirom_component_uninstall_message" english="The data of this app will be deleted. You can install the app again at any time.">Les données de cette application seront supprimées. Vous pourrez la réinstaller à tout moment.</string>
+        <string name="foxirom_component_needed_title" english="Choose another app first">Choisissez d\'abord une autre application</string>
+        <string name="foxirom_component_needed" english="%1$s is your default app for calls or text messages. Without one, you would miss them. After you choose another one in Settings &gt; Apps &gt; Default apps, you can uninstall it.">%1$s est votre application par défaut pour les appels ou les SMS. Sans elle, vous ne les recevriez plus. Après en avoir choisi une autre dans Paramètres &gt; Applications &gt; Applications par défaut, vous pourrez la désinstaller.</string>
+        <string name="foxirom_component_failed" english="That didn't work: %1$s">Échec&#160;: %1$s</string>
+        <string name="foxirom_statistics_description" english="FoxiROM depends on the work of LineageOS' device maintainers. If you turn on LineageOS statistics, the maintainer of your device sees that their work is appreciated. Please report bugs of FoxiROM in the FoxiROM repository, not to the LineageOS developers.">FoxiROM dépend du travail des mainteneurs LineageOS de chaque appareil. Si vous activez les statistiques de LineageOS, le mainteneur de votre appareil voit que ce travail est apprécié. Merci de signaler les bugs de FoxiROM auprès du projet FoxiROM, et non auprès des développeurs de LineageOS.</string>
+    </res>
+    <res path="packages/apps/Settings/res">
+        <string name="foxirom_allow_google_apex" english="Allow Google-signed APEX modules">Autoriser les modules APEX signés par Google</string>
+        <string name="foxirom_allow_google_apex_summary" english="Lets system modules (APEX) signed by Google replace the ones of this ROM, for example from Google Play system updates. When turned off, the modules of the ROM are used again. Changes apply after a restart.">Permet aux modules système (APEX) signés par Google de remplacer ceux de cette ROM, par exemple via les mises à jour du système Google Play. Une fois l\'option désactivée, les modules de la ROM sont de nouveau utilisés. Les modifications s\'appliquent après un redémarrage.</string>
+        <string name="foxirom_allow_google_apex_summary_no_keys" english="Not available, because this build doesn't contain Google's keys">Indisponible, car cette version ne contient pas les clés de Google</string>
+        <string name="foxirom_recents_app" english="Recent apps and gestures">Applis récentes et gestes</string>
+        <string name="foxirom_recents_app_description" english="The app which shows your recent apps and handles the gestures. It can be a different one than your home app.">L\'application qui affiche vos applis récentes et gère les gestes. Elle peut être différente de votre application d\'accueil.</string>
+        <string name="foxirom_recents_app_fallback" english="%1$s doesn't work at the moment, so %2$s is used">%1$s ne fonctionne pas pour le moment, %2$s est donc utilisé</string>
+        <string name="foxirom_recents_app_confirm_title" english="Use %1$s?">Utiliser %1$s&#160;?</string>
+        <string name="foxirom_recents_app_confirm_message" english="%1$s will show your recent apps and handle the gestures. For this it can see everything on your screen and all your touches. If it stops working, %2$s takes over.\n\nYour home app doesn't change, you can choose it in the default apps.">%1$s affichera vos applis récentes et gérera les gestes. Pour cela, elle peut voir tout ce qui est à l\'écran et tous vos appuis. Si elle ne fonctionne plus, %2$s prend le relais.\n\nVotre application d\'accueil ne change pas, vous pouvez la choisir dans les applications par défaut.</string>
+        <string name="foxirom_protect_default_apps" english="Protect the phone and messaging apps">Protéger les applications Téléphone et Messages</string>
+        <string name="foxirom_protect_default_apps_summary" english="The default app for calls or text messages can only be uninstalled after you choose another one. When turned off, you can uninstall it at any time, and then miss calls and messages.">L\'application par défaut pour les appels ou les SMS ne peut être désinstallée qu\'après en avoir choisi une autre. Une fois l\'option désactivée, vous pouvez les désinstaller à tout moment, mais vous ne recevrez alors plus d\'appels ou de SMS.</string>
+        <string name="foxirom_privacy_sandbox" english="Privacy Sandbox">Privacy Sandbox</string>
+        <string name="foxirom_privacy_sandbox_summary" english="Google's advertising system in Android, which lets apps show ads based on your interests. Google is retiring it. When turned off, its services don't run. Changes apply after a restart.">Le système publicitaire de Google dans Android, qui permet aux applis d\'afficher des publicités selon vos centres d\'intérêt. Google est en train de l\'abandonner. Une fois l\'option désactivée, ces services ne se lanceront pas. Les modifications s\'appliquent après un redémarrage.</string>
+        <string name="foxirom_reset_setup_wizard" english="Reset setup wizard">Réinitialiser l\'assistant de configuration</string>
+        <string name="foxirom_reset_setup_wizard_summary" english="Test the setup of a new device again, without deleting any data">Tester à nouveau la configuration d\'un nouvel appareil, sans supprimer de données</string>
+        <string name="foxirom_reset_setup_wizard_message" english="The setup wizard starts after the restart. Your apps and data stay, but the choices you make there change your current settings, for example the language or the navigation bar.">L\'assistant de configuration démarre après le redémarrage. Vos applications et données sont conservées, mais les choix que vous y faites modifient vos paramètres actuels, par exemple la langue ou la barre de navigation.</string>
+        <string name="foxirom_module_version_none" english="No update installed">Aucune mise à jour installée</string>
+    </res>
+</resources>

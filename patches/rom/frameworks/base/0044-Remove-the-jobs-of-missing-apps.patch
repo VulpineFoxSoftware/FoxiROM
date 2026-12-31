@@ -1,0 +1,43 @@
+Subject: [PATCH] Remove the jobs of missing apps
+
+Google's APEX for permissions renames PermissionController. The jobs of the old one stayed forever, and every check of
+them wrote an error to the log.
+---
+diff --git a/apex/jobscheduler/service/java/com/android/server/job/JobSchedulerService.java b/apex/jobscheduler/service/java/com/android/server/job/JobSchedulerService.java
+index e389ebb30..354b26311 100644
+--- a/apex/jobscheduler/service/java/com/android/server/job/JobSchedulerService.java
++++ b/apex/jobscheduler/service/java/com/android/server/job/JobSchedulerService.java
+@@ -2457,6 +2457,25 @@ public class JobSchedulerService extends com.android.server.SystemService
+         }
+     }
+ 
++    /**
++     * An update of the system can remove or rename apps, for example with an APEX by Google. Their
++     * jobs could never run, but would be checked forever.
++     */
++    private void cancelJobsOfMissingPackages() {
++        final ArraySet<JobStatus> jobs = new ArraySet<>();
++        synchronized (mLock) {
++            mJobs.forEachJob(
++                    job -> mLocalPM.getPackageStateInternal(
++                                    job.getServiceComponent().getPackageName()) == null
++                            || mLocalPM.getPackageStateInternal(job.getSourcePackageName()) == null,
++                    jobs::add);
++            for (int i = jobs.size() - 1; i >= 0; i--) {
++                Slog.i(TAG, "Removing a job of a missing app: " + jobs.valueAt(i).toShortString());
++                mJobs.remove(jobs.valueAt(i), true /* removeFromPersisted */);
++            }
++        }
++    }
++
+     @VisibleForTesting
+     void cancelJobsForPackageAndUidLocked(String pkgName, int pkgUid, int pccUid,
+             boolean includeSchedulingApp, boolean includeSourceApp,
+@@ -3147,6 +3166,7 @@ public class JobSchedulerService extends com.android.server.SystemService
+ 
+             // Remove any jobs that are not associated with any of the current users.
+             cancelJobsForNonExistentUsers();
++            cancelJobsOfMissingPackages();
+ 
+             for (int i = mJobRestrictions.size() - 1; i >= 0; i--) {
+                 mJobRestrictions.get(i).onSystemServicesReady();

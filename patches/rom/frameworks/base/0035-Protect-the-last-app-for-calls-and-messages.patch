@@ -1,0 +1,353 @@
+Subject: [PATCH] Protect the last app for calls and messages
+
+The user can uninstall the ones of the ROM now, but only while another app is the default one. If that app is gone, the
+one of the ROM is installed again. The uninstall dialog explains it. A setting turns this off. Needs 0019.
+---
+diff --git a/core/java/com/android/internal/content/OptionalApps.java b/core/java/com/android/internal/content/OptionalApps.java
+index 6af80158b..45bfa2d11 100644
+--- a/core/java/com/android/internal/content/OptionalApps.java
++++ b/core/java/com/android/internal/content/OptionalApps.java
+@@ -6,6 +6,8 @@ package com.android.internal.content;
+ 
+ import android.annotation.NonNull;
+ import android.annotation.Nullable;
++import android.content.ContentResolver;
++import android.provider.Settings;
+ import android.util.ArraySet;
+ import android.util.Slog;
+ import android.util.Xml;
+@@ -31,6 +33,12 @@ import java.util.Set;
+ public final class OptionalApps {
+     private static final String TAG = "OptionalApps";
+ 
++    /**
++     * Global setting: 0 if the user can also uninstall the last app for calls or messages. It is a
++     * switch in the developer options. PackageInstaller reads it too.
++     */
++    public static final String PROTECT_SETTING = "foxirom_protect_default_apps";
++
+     private static final Path LIST = Path.of("/product/etc/sysconfig/foxirom-components.xml");
+ 
+     // The file is on a read-only partition
+@@ -38,6 +46,11 @@ public final class OptionalApps {
+ 
+     private OptionalApps() {}
+ 
++    /** Whether the last app for calls or messages can't be uninstalled. */
++    public static boolean areDefaultAppsProtected(@NonNull ContentResolver resolver) {
++        return Settings.Global.getInt(resolver, PROTECT_SETTING, 1) != 0;
++    }
++
+     public static boolean contains(@Nullable String packageName) {
+         Set<String> packages = sPackages;
+         if (packages == null) {
+diff --git a/packages/PackageInstaller/AndroidManifest.xml b/packages/PackageInstaller/AndroidManifest.xml
+index ad7b29bde..32fd90d83 100644
+--- a/packages/PackageInstaller/AndroidManifest.xml
++++ b/packages/PackageInstaller/AndroidManifest.xml
+@@ -6,6 +6,8 @@
+     <uses-permission android:name="android.permission.MANAGE_USERS" />
+     <uses-permission android:name="android.permission.INSTALL_PACKAGES" />
+     <uses-permission android:name="android.permission.DELETE_PACKAGES" />
++    <!-- To see if an app is the default one for calls or messages -->
++    <uses-permission android:name="android.permission.MANAGE_ROLE_HOLDERS" />
+     <uses-permission android:name="android.permission.READ_INSTALL_SESSIONS" />
+     <uses-permission android:name="android.permission.READ_INSTALLED_SESSION_PATHS" />
+     <uses-permission android:name="android.permission.WAKE_LOCK" />
+diff --git a/packages/PackageInstaller/res/values/foxi_strings.xml b/packages/PackageInstaller/res/values/foxi_strings.xml
+index c1754d634..f4e0503fc 100644
+--- a/packages/PackageInstaller/res/values/foxi_strings.xml
++++ b/packages/PackageInstaller/res/values/foxi_strings.xml
+@@ -8,4 +8,6 @@
+     <string name="foxirom_app_bundle">AAB files are only for uploading apps to app stores, Android can\'t install them. You need this app as an APK, APKS, APKM or XAPK file.</string>
+     <string name="foxirom_wrong_processor">This file doesn\'t contain the app for the processor of this device (<xliff:g id="processor" example="arm64-v8a">%1$s</xliff:g>).</string>
+     <string name="foxirom_extra_files_failed">The extra files of this app couldn\'t be copied, so it may not work. Is there enough free space?</string>
++    <string name="foxirom_uninstall_default_app_title">Choose another app first</string>
++    <string name="foxirom_uninstall_default_app">This is your default app for calls or text messages. Without one, you would miss them. After you choose another one in Settings &gt; Apps &gt; Default apps, you can uninstall this app.</string>
+ </resources>
+diff --git a/packages/PackageInstaller/src/com/android/packageinstaller/v2/model/UninstallRepository.kt b/packages/PackageInstaller/src/com/android/packageinstaller/v2/model/UninstallRepository.kt
+index 6c34ad02e..0c6398510 100644
+--- a/packages/PackageInstaller/src/com/android/packageinstaller/v2/model/UninstallRepository.kt
++++ b/packages/PackageInstaller/src/com/android/packageinstaller/v2/model/UninstallRepository.kt
+@@ -25,6 +25,7 @@ import android.app.NotificationChannel
+ import android.app.NotificationManager
+ import android.app.PendingIntent
+ import android.app.admin.DevicePolicyManager
++import android.app.role.RoleManager
+ import android.app.usage.StorageStatsManager
+ import android.content.ComponentName
+ import android.content.Context
+@@ -199,9 +200,36 @@ class UninstallRepository(private val context: Context) {
+ 
+         parseDeleteFlags(intent)
+ 
++        if (isNeededSystemApp()) {
++            return UninstallAborted(
++                UninstallAborted.ABORT_REASON_DEFAULT_APP,
++                getAppSnippet(context, targetAppInfo!!)
++            )
++        }
++
+         return UninstallReady()
+     }
+ 
++    /** The system would refuse it, see DefaultAppsService. Updates can always be uninstalled. */
++    private fun isNeededSystemApp(): Boolean {
++        val flags = targetAppInfo!!.flags
++        if ((flags and ApplicationInfo.FLAG_SYSTEM) == 0 ||
++            (flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0
++        ) {
++            return false
++        }
++        // A switch in the developer options, OptionalApps.PROTECT_SETTING in the framework
++        val isProtected =
++            Settings.Global.getInt(context.contentResolver, "foxirom_protect_default_apps", 1) != 0
++        if (!isProtected) {
++            return false
++        }
++        val roleManager = context.getSystemService(RoleManager::class.java)!!
++        return listOf(RoleManager.ROLE_DIALER, RoleManager.ROLE_SMS).any {
++            targetPackageName in roleManager.getRoleHoldersAsUser(it, uninstalledUser!!)
++        }
++    }
++
+     /**
+      * Parses specific {@link android.content.pm.PackageManager.DeleteFlags} from {@link Intent}
+      * to archive an app if requested.
+diff --git a/packages/PackageInstaller/src/com/android/packageinstaller/v2/model/UninstallStages.kt b/packages/PackageInstaller/src/com/android/packageinstaller/v2/model/UninstallStages.kt
+index c2b2908c1..44c4d8bda 100644
+--- a/packages/PackageInstaller/src/com/android/packageinstaller/v2/model/UninstallStages.kt
++++ b/packages/PackageInstaller/src/com/android/packageinstaller/v2/model/UninstallStages.kt
+@@ -164,6 +164,11 @@ data class UninstallAborted(
+                 dialogTextResource = R.string.message_uninstall_user_not_allowed
+             }
+ 
++            ABORT_REASON_DEFAULT_APP -> {
++                dialogTitleResource = R.string.foxirom_uninstall_default_app_title
++                dialogTextResource = R.string.foxirom_uninstall_default_app
++            }
++
+             else -> {
+                 dialogTitleResource = 0
+                 dialogTextResource = 0
+@@ -177,6 +182,7 @@ data class UninstallAborted(
+         const val ABORT_REASON_APP_UNAVAILABLE = 1
+         const val ABORT_REASON_USER_NOT_ALLOWED = 2
+         const val ABORT_REASON_UNINSTALL_DONE = 3
++        const val ABORT_REASON_DEFAULT_APP = 4
+     }
+ }
+ 
+diff --git a/packages/PackageInstaller/src/com/android/packageinstaller/v2/ui/UninstallLaunch.kt b/packages/PackageInstaller/src/com/android/packageinstaller/v2/ui/UninstallLaunch.kt
+index f9df9aaf1..205d05a6b 100644
+--- a/packages/PackageInstaller/src/com/android/packageinstaller/v2/ui/UninstallLaunch.kt
++++ b/packages/PackageInstaller/src/com/android/packageinstaller/v2/ui/UninstallLaunch.kt
+@@ -110,6 +110,7 @@ class UninstallLaunch : FragmentActivity(), UninstallActionListener {
+                 when (aborted.abortReason) {
+                     UninstallAborted.ABORT_REASON_APP_UNAVAILABLE,
+                     UninstallAborted.ABORT_REASON_UNKNOWN,
++                    UninstallAborted.ABORT_REASON_DEFAULT_APP,
+                     UninstallAborted.ABORT_REASON_USER_NOT_ALLOWED -> {
+                         showUninstallationDialog()
+                     }
+diff --git a/services/core/java/com/android/server/foxirom/DefaultAppsService.java b/services/core/java/com/android/server/foxirom/DefaultAppsService.java
+new file mode 100644
+index 000000000..99dafd4ff
+--- /dev/null
++++ b/services/core/java/com/android/server/foxirom/DefaultAppsService.java
+@@ -0,0 +1,125 @@
++/*
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++package com.android.server.foxirom;
++
++import android.annotation.NonNull;
++import android.annotation.UserIdInt;
++import android.app.ActivityManager;
++import android.app.role.RoleManager;
++import android.content.Context;
++import android.content.pm.PackageManager;
++import android.database.ContentObserver;
++import android.os.Handler;
++import android.os.UserHandle;
++import android.provider.Settings;
++import android.util.Slog;
++
++import com.android.internal.R;
++import com.android.internal.content.OptionalApps;
++import com.android.internal.os.BackgroundThread;
++import com.android.server.SystemService;
++
++import java.util.List;
++import java.util.Map;
++
++/**
++ * The user can uninstall the apps of the ROM for calls and messages, but only while another app does
++ * their job. If that one is gone, the app of the ROM comes back. Without one, nobody would see
++ * incoming calls, and messages would be lost. A switch in the developer options turns this off.
++ */
++public final class DefaultAppsService extends SystemService {
++    private static final String TAG = "DefaultAppsService";
++
++    /** The role, and the setting with the app of the ROM for it. */
++    private static final Map<String, Integer> ROLES = Map.of(
++            RoleManager.ROLE_DIALER, R.string.config_defaultDialer,
++            RoleManager.ROLE_SMS, R.string.config_defaultSms);
++
++    /** Nobody has the role for a moment when the user chooses another app. */
++    private static final long DELAY_MILLIS = 10_000;
++
++    private final Handler mHandler = BackgroundThread.getHandler();
++
++    public DefaultAppsService(@NonNull Context context) {
++        super(context);
++    }
++
++    @Override
++    public void onStart() {}
++
++    @Override
++    public void onBootPhase(int phase) {
++        if (phase == PHASE_BOOT_COMPLETED) {
++            getContext().getSystemService(RoleManager.class).addOnRoleHoldersChangedListenerAsUser(
++                    BackgroundThread.getExecutor(), (roleName, user) -> {
++                        if (ROLES.containsKey(roleName)) {
++                            check(user.getIdentifier());
++                        }
++                    }, UserHandle.ALL);
++            getContext().getContentResolver().registerContentObserver(
++                    Settings.Global.getUriFor(OptionalApps.PROTECT_SETTING), false,
++                    new ContentObserver(mHandler) {
++                        @Override
++                        public void onChange(boolean selfChange) {
++                            check(ActivityManager.getCurrentUser());
++                        }
++                    });
++        }
++    }
++
++    @Override
++    public void onUserUnlocked(@NonNull TargetUser user) {
++        check(user.getUserIdentifier());
++    }
++
++    /** Whether the user needs this app for calls or messages at the moment. */
++    public static boolean isNeeded(@NonNull Context context, @NonNull String packageName,
++            @UserIdInt int userId) {
++        if (!OptionalApps.areDefaultAppsProtected(context.getContentResolver())) {
++            return false;
++        }
++        final RoleManager roleManager = context.getSystemService(RoleManager.class);
++        for (String roleName : ROLES.keySet()) {
++            if (roleManager.getRoleHoldersAsUser(roleName, UserHandle.of(userId))
++                    .contains(packageName)) {
++                return true;
++            }
++        }
++        return false;
++    }
++
++    private void check(@UserIdInt int userId) {
++        mHandler.postDelayed(() -> ROLES.forEach(
++                (roleName, app) -> restoreIfNeeded(roleName, getContext().getString(app), userId)),
++                DELAY_MILLIS);
++    }
++
++    private void restoreIfNeeded(@NonNull String roleName, @NonNull String packageName,
++            @UserIdInt int userId) {
++        if (!OptionalApps.contains(packageName)
++                || !OptionalApps.areDefaultAppsProtected(getContext().getContentResolver())) {
++            return;
++        }
++        final Context context = getContext().createContextAsUser(UserHandle.of(userId), 0);
++        final RoleManager roleManager = context.getSystemService(RoleManager.class);
++        final PackageManager packageManager = context.getPackageManager();
++        if (!roleManager.isRoleAvailable(roleName)) {
++            return;
++        }
++        final List<String> holders =
++                roleManager.getRoleHoldersAsUser(roleName, UserHandle.of(userId));
++        if (!holders.isEmpty() || packageManager.isPackageAvailable(packageName)) {
++            return;
++        }
++        Slog.i(TAG, "Installing " + packageName + " again for user " + userId
++                + ", because there is no other app for " + roleName);
++        try {
++            // PermissionController makes it the default app then
++            packageManager.installExistingPackageAsUser(packageName, userId);
++        } catch (PackageManager.NameNotFoundException e) {
++            Slog.w(TAG, "This device doesn't have " + packageName);
++        }
++    }
++}
+diff --git a/services/core/java/com/android/server/pm/DeletePackageHelper.java b/services/core/java/com/android/server/pm/DeletePackageHelper.java
+index 65a64bee8..b6b9c82b4 100644
+--- a/services/core/java/com/android/server/pm/DeletePackageHelper.java
++++ b/services/core/java/com/android/server/pm/DeletePackageHelper.java
+@@ -70,6 +70,7 @@ import com.android.internal.content.OptionalApps;
+ import com.android.internal.util.ArrayUtils;
+ import com.android.internal.util.Preconditions;
+ import com.android.server.LocalServices;
++import com.android.server.foxirom.DefaultAppsService;
+ import com.android.server.pm.pkg.AndroidPackage;
+ import com.android.server.pm.pkg.ArchiveState;
+ import com.android.server.pm.pkg.PackageStateInternal;
+@@ -103,6 +104,20 @@ final class DeletePackageHelper {
+         mBroadcastHelper = broadcastHelper;
+     }
+ 
++    /** Must not be called with a lock, because it asks RoleService. */
++    private boolean isNeededSystemApp(String packageName, int userId, int deleteFlags) {
++        final PackageStateInternal ps =
++                mPm.snapshotComputer().getPackageStateInternal(packageName);
++        if (ps == null || !ps.isSystem()) {
++            return false;
++        }
++        if (ps.isUpdatedSystemApp() && (deleteFlags & PackageManager.DELETE_SYSTEM_APP) == 0) {
++            // Only removes the update
++            return false;
++        }
++        return DefaultAppsService.isNeeded(mPm.mContext, packageName, userId);
++    }
++
+     /**
+      *  This method is an internal method that could be invoked either
+      *  to delete an installed package or to clean up a failed installation.
+@@ -122,6 +137,12 @@ final class DeletePackageHelper {
+      */
+     public int deletePackageX(String packageName, long versionCode, int userId, int deleteFlags,
+             boolean removedBySystem, int callingUid) {
++        if (!removedBySystem && isNeededSystemApp(packageName, userId, deleteFlags)) {
++            Slog.w(TAG, "Not removing package " + packageName
++                    + ", because it is the default app for calls or messages");
++            return PackageManager.DELETE_FAILED_ABORTED;
++        }
++
+         final PackageRemovedInfo info = new PackageRemovedInfo();
+         final boolean res;
+ 
+diff --git a/services/java/com/android/server/SystemServer.java b/services/java/com/android/server/SystemServer.java
+index fa933fd42..8e04c4a9d 100644
+--- a/services/java/com/android/server/SystemServer.java
++++ b/services/java/com/android/server/SystemServer.java
+@@ -181,6 +181,7 @@ import com.android.server.dreams.DreamManagerService;
+ import com.android.server.emergency.EmergencyAffordanceService;
+ import com.android.server.files.FileService;
+ import com.android.server.flags.FeatureFlagsService;
++import com.android.server.foxirom.DefaultAppsService;
+ import com.android.server.foxirom.RootService;
+ import com.android.server.gpu.GpuService;
+ import com.android.server.grammaticalinflection.GrammaticalInflectionService;
+@@ -3281,6 +3282,11 @@ public final class SystemServer implements Dumpable {
+         mSystemServiceManager.startService(RootService.class);
+         t.traceEnd();
+ 
++        // Brings the apps for calls and messages back if the user has no other ones
++        t.traceBegin("StartDefaultAppsService");
++        mSystemServiceManager.startService(DefaultAppsService.class);
++        t.traceEnd();
++
+         t.traceBegin("MakePackageManagerServiceReady");
+         mPackageManagerService.systemReady();
+         t.traceEnd();

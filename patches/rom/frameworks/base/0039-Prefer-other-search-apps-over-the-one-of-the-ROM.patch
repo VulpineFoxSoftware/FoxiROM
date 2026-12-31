@@ -1,0 +1,22 @@
+Subject: [PATCH] Prefer other search apps over the one of the ROM
+
+System apps always came first, also before the app by Google if the user installed it.
+---
+diff --git a/services/core/java/com/android/server/search/Searchables.java b/services/core/java/com/android/server/search/Searchables.java
+index dc6733941..9a3a38e6c 100644
+--- a/services/core/java/com/android/server/search/Searchables.java
++++ b/services/core/java/com/android/server/search/Searchables.java
+@@ -433,7 +433,12 @@ public class Searchables {
+      */
+     private ComponentName getDefaultGlobalSearchProvider(List<ResolveInfo> providerList) {
+         if (providerList != null && !providerList.isEmpty()) {
+-            ActivityInfo ai = providerList.get(0).activityInfo;
++            ResolveInfo provider = providerList.get(0);
++            if (provider.priority < 0 && providerList.size() > 1) {
++                // The one of the ROM is only a fallback, see docs/search.md of FoxiROM
++                provider = providerList.get(1);
++            }
++            ActivityInfo ai = provider.activityInfo;
+             return new ComponentName(ai.packageName, ai.name);
+         }
+ 

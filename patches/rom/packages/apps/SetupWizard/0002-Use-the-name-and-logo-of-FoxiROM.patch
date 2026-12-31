@@ -1,0 +1,226 @@
+Subject: [PATCH] Use the name and logo of FoxiROM
+
+The page about statistics still says LineageOS, because they get the data.
+---
+diff --git a/app/src/main/java/org/lineageos/setupwizard/base/SetupToggle.kt b/app/src/main/java/org/lineageos/setupwizard/base/SetupToggle.kt
+index ab275f0..a2bfb98 100644
+--- a/app/src/main/java/org/lineageos/setupwizard/base/SetupToggle.kt
++++ b/app/src/main/java/org/lineageos/setupwizard/base/SetupToggle.kt
+@@ -11,6 +11,8 @@ interface SetupToggle {
+ 
+     var isVisible: Boolean
+ 
++    var title: CharSequence?
++
+     var summary: CharSequence?
+ 
+     fun setOnCheckedChangeListener(listener: (isChecked: Boolean) -> Unit)
+diff --git a/app/src/main/java/org/lineageos/setupwizard/base/SwitchItemToggle.kt b/app/src/main/java/org/lineageos/setupwizard/base/SwitchItemToggle.kt
+index c5f6622..a7ceb7d 100644
+--- a/app/src/main/java/org/lineageos/setupwizard/base/SwitchItemToggle.kt
++++ b/app/src/main/java/org/lineageos/setupwizard/base/SwitchItemToggle.kt
+@@ -22,6 +22,12 @@ internal class SwitchItemToggle(private val item: SwitchItem) : SetupToggle {
+             item.isVisible = value
+         }
+ 
++    override var title: CharSequence?
++        get() = item.title
++        set(value) {
++            item.title = value
++        }
++
+     override var summary: CharSequence?
+         get() = item.summary
+         set(value) {
+diff --git a/app/src/main/java/org/lineageos/setupwizard/settings/LineageSettingsActivity.kt b/app/src/main/java/org/lineageos/setupwizard/settings/LineageSettingsActivity.kt
+index 7e68e96..4840285 100644
+--- a/app/src/main/java/org/lineageos/setupwizard/settings/LineageSettingsActivity.kt
++++ b/app/src/main/java/org/lineageos/setupwizard/settings/LineageSettingsActivity.kt
+@@ -28,7 +28,8 @@ class LineageSettingsActivity : BaseSetupWizardActivity() {
+     override fun onCreate(savedInstanceState: Bundle?) {
+         super.onCreate(savedInstanceState)
+ 
+-        val osName = getString(R.string.os_name)
++        // Not the name of this ROM: the data on this page goes to LineageOS, and it is their privacy policy
++        val osName = "LineageOS"
+         setDescriptionText(buildDescription(osName))
+ 
+         val metricsHelpImproveLineage = getString(R.string.services_help_improve_cm, osName)
+diff --git a/app/src/main/java/org/lineageos/setupwizard/settings/ThemeSettingsActivity.kt b/app/src/main/java/org/lineageos/setupwizard/settings/ThemeSettingsActivity.kt
+index 0c537b7..b692086 100644
+--- a/app/src/main/java/org/lineageos/setupwizard/settings/ThemeSettingsActivity.kt
++++ b/app/src/main/java/org/lineageos/setupwizard/settings/ThemeSettingsActivity.kt
+@@ -6,6 +6,7 @@
+ package org.lineageos.setupwizard.settings
+ 
+ import android.app.UiModeManager
++import android.app.WallpaperManager
+ import android.content.res.Configuration
+ import android.graphics.Outline
+ import android.os.Bundle
+@@ -32,7 +33,12 @@ class ThemeSettingsActivity : BaseSetupWizardActivity() {
+         val modeGroup = findViewById<MaterialButtonToggleGroup>(R.id.theme_mode_group)
+         val blackTheme = findViewById<MaterialSwitch>(R.id.black_theme)
+         blackThemeCard = findViewById(R.id.black_theme_card)
+-        roundPreviewWallpaper(findViewById(R.id.theme_preview_wallpaper))
++        val wallpaper = findViewById<ImageView>(R.id.theme_preview_wallpaper)
++        // The default wallpaper of this ROM. Without one, the picture in the layout stays.
++        WallpaperManager.getInstance(this)
++            .getBuiltInDrawable(PREVIEW_WALLPAPER_SIZE, PREVIEW_WALLPAPER_SIZE, true, 0.5f, 0.5f)
++            ?.let(wallpaper::setImageDrawable)
++        roundPreviewWallpaper(wallpaper)
+         val isNight =
+             (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+                 Configuration.UI_MODE_NIGHT_YES
+@@ -106,6 +112,9 @@ class ThemeSettingsActivity : BaseSetupWizardActivity() {
+     override val iconResId = R.drawable.ic_palette
+ 
+     companion object {
++        /** In pixels, it is a square */
++        private const val PREVIEW_WALLPAPER_SIZE = 1080
++
+         // Both taken from the preview artwork's viewport, see theme_preview_qs.xml.
+         private const val PREVIEW_WIDTH = 412f
+         private const val PREVIEW_CORNER_RADIUS = 28f
+diff --git a/app/src/main/java/org/lineageos/setupwizard/system/UpdateRecoveryActivity.kt b/app/src/main/java/org/lineageos/setupwizard/system/UpdateRecoveryActivity.kt
+index fbf3189..c56239e 100644
+--- a/app/src/main/java/org/lineageos/setupwizard/system/UpdateRecoveryActivity.kt
++++ b/app/src/main/java/org/lineageos/setupwizard/system/UpdateRecoveryActivity.kt
+@@ -23,10 +23,12 @@ class UpdateRecoveryActivity : BaseSetupWizardActivity() {
+     override fun onCreate(savedInstanceState: Bundle?) {
+         super.onCreate(savedInstanceState)
+ 
++        template.setHeaderText(getBrandedString(titleResId))
++        updateRecoveryItem.title = getBrandedString(R.string.update_recovery_setting)
+         setDescriptionText(
+             getString(
+                 R.string.update_recovery_full_description,
+-                getString(R.string.update_recovery_description),
++                getBrandedString(R.string.update_recovery_description),
+                 getString(R.string.update_recovery_warning),
+             )
+         )
+@@ -49,6 +51,10 @@ class UpdateRecoveryActivity : BaseSetupWizardActivity() {
+         firstTime = false
+     }
+ 
++    /** The translations contain the name of LineageOS. Replacing it here keeps all of them. */
++    private fun getBrandedString(resId: Int): String =
++        getString(resId).replace(UPSTREAM_NAME, getString(R.string.os_name))
++
+     override fun onResume() {
+         super.onResume()
+         updateRecoveryItem.isChecked =
+@@ -73,6 +79,7 @@ class UpdateRecoveryActivity : BaseSetupWizardActivity() {
+ 
+     companion object {
+         private const val TAG = "UpdateRecoveryActivity"
++        private val UPSTREAM_NAME = Regex("Lineage(OS)?")
+         private var firstTime: Boolean = true
+     }
+ }
+diff --git a/app/src/main/res/drawable/foxirom_logo.xml b/app/src/main/res/drawable/foxirom_logo.xml
+new file mode 100644
+index 0000000..c6fe72f
+--- /dev/null
++++ b/app/src/main/res/drawable/foxirom_logo.xml
+@@ -0,0 +1,27 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++     SPDX-License-Identifier: Apache-2.0
++-->
++<!-- The fox of raw/foxirom_lottie_welcome.json, without the animation -->
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="512dp"
++    android:height="260dp"
++    android:viewportWidth="512"
++    android:viewportHeight="260">
++
++    <path
++        android:fillColor="#EE6C2B"
++        android:pathData="M256,90C244,86,232,85,220,88C206,70,192,50,176,30C166,24,160,30,158,42C152,76,154,108,164,134C174,166,208,204,256,234C304,204,338,166,348,134C358,108,360,76,354,42C352,30,346,24,336,30C320,50,306,70,292,88C280,85,268,86,256,90z" />
++    <path
++        android:fillColor="#3A1D2B"
++        android:pathData="M177,56C188,70,198,82,208,94C194,100,184,110,176,124C170,100,170,76,177,56zM335,56C324,70,314,82,304,94C318,100,328,110,336,124C342,100,342,76,335,56z" />
++    <path
++        android:fillColor="#FFE8D9"
++        android:pathData="M256,234C208,204,174,166,164,134C186,134,208,142,224,160C240,178,250,200,256,206C262,200,272,178,288,160C304,142,326,134,348,134C338,166,304,204,256,234z" />
++    <path
++        android:fillColor="#3A1D2B"
++        android:pathData="M256,213C264.3,213,271,217.9,271,224C271,230.1,264.3,235,256,235C247.7,235,241,230.1,241,224C241,217.9,247.7,213,256,213z" />
++    <path
++        android:fillColor="#3A1D2B"
++        android:pathData="M219,132C223.4,132,227,136.9,227,143C227,149.1,223.4,154,219,154C214.6,154,211,149.1,211,143C211,136.9,214.6,132,219,132zM293,132C297.4,132,301,136.9,301,143C301,149.1,297.4,154,293,154C288.6,154,285,149.1,285,143C285,136.9,288.6,132,293,132z" />
++</vector>
+diff --git a/app/src/main/res/layout-w600dp/welcome_activity.xml b/app/src/main/res/layout-w600dp/welcome_activity.xml
+index 946b94d..480505f 100644
+--- a/app/src/main/res/layout-w600dp/welcome_activity.xml
++++ b/app/src/main/res/layout-w600dp/welcome_activity.xml
+@@ -45,7 +45,7 @@
+                     android:adjustViewBounds="true"
+                     app:lottie_autoPlay="true"
+                     app:lottie_loop="true"
+-                    app:lottie_rawRes="@raw/lottie_welcome" />
++                    app:lottie_rawRes="@raw/foxirom_lottie_welcome" />
+ 
+                 <TextView
+                     android:id="@+id/welcome_title"
+diff --git a/app/src/main/res/layout/finish_activity.xml b/app/src/main/res/layout/finish_activity.xml
+index 648960e..219c0ea 100644
+--- a/app/src/main/res/layout/finish_activity.xml
++++ b/app/src/main/res/layout/finish_activity.xml
+@@ -32,7 +32,7 @@
+             android:gravity="center"
+             android:padding="@dimen/content_margin_left"
+             android:scaleType="fitCenter"
+-            android:src="@drawable/logo" />
++            android:src="@drawable/foxirom_logo" />
+ 
+         <LinearLayout
+             android:id="@+id/swipe_hint"
+diff --git a/app/src/main/res/layout/welcome_activity.xml b/app/src/main/res/layout/welcome_activity.xml
+index f5f1c11..def9fba 100644
+--- a/app/src/main/res/layout/welcome_activity.xml
++++ b/app/src/main/res/layout/welcome_activity.xml
+@@ -27,7 +27,7 @@
+             android:adjustViewBounds="true"
+             app:lottie_autoPlay="true"
+             app:lottie_loop="true"
+-            app:lottie_rawRes="@raw/lottie_welcome" />
++            app:lottie_rawRes="@raw/foxirom_lottie_welcome" />
+ 
+         <Space
+             android:layout_width="match_parent"
+diff --git a/app/src/main/res/layout/welcome_locale_activity.xml b/app/src/main/res/layout/welcome_locale_activity.xml
+index e5fd4b2..472915d 100644
+--- a/app/src/main/res/layout/welcome_locale_activity.xml
++++ b/app/src/main/res/layout/welcome_locale_activity.xml
+@@ -38,7 +38,7 @@
+                 android:adjustViewBounds="true"
+                 app:lottie_autoPlay="true"
+                 app:lottie_loop="true"
+-                app:lottie_rawRes="@raw/lottie_welcome" />
++                app:lottie_rawRes="@raw/foxirom_lottie_welcome" />
+ 
+             <TextView
+                 android:id="@+id/welcome_title"
+diff --git a/app/src/main/res/raw/foxirom_lottie_welcome.json b/app/src/main/res/raw/foxirom_lottie_welcome.json
+new file mode 100644
+index 0000000..ad12fa5
+--- /dev/null
++++ b/app/src/main/res/raw/foxirom_lottie_welcome.json
+@@ -0,0 +1 @@
++{"v":"5.7.0","fr":60,"ip":0,"op":150,"w":512,"h":260,"nm":"foxirom_welcome","ddd":0,"assets":[],"layers":[{"ddd":0,"ind":1,"ty":4,"nm":"fox","sr":1,"ks":{"o":{"a":0,"k":100},"r":{"a":0,"k":0},"p":{"a":0,"k":[256,234,0]},"a":{"a":0,"k":[256,234,0]},"s":{"a":1,"k":[{"t":0,"s":[100,100,100],"i":{"x":[0.5,0.5,0.5],"y":[1,1,1]},"o":{"x":[0.5,0.5,0.5],"y":[0,0,0]}},{"t":75,"s":[103,103,100],"i":{"x":[0.5,0.5,0.5],"y":[1,1,1]},"o":{"x":[0.5,0.5,0.5],"y":[0,0,0]}},{"t":150,"s":[100,100,100]}]}},"ao":0,"shapes":[{"ty":"gr","nm":"eyes","it":[{"ty":"sh","ks":{"a":0,"k":{"c":true,"v":[[219,132],[227,143],[219,154],[211,143]],"o":[[4.42,0],[0,6.08],[-4.42,0],[0,-6.08]],"i":[[-4.42,0],[0,-6.08],[4.42,0],[0,6.08]]}}},{"ty":"sh","ks":{"a":0,"k":{"c":true,"v":[[293,132],[301,143],[293,154],[285,143]],"o":[[4.42,0],[0,6.08],[-4.42,0],[0,-6.08]],"i":[[-4.42,0],[0,-6.08],[4.42,0],[0,6.08]]}}},{"ty":"fl","c":{"a":0,"k":[0.227,0.114,0.169,1]},"o":{"a":0,"k":100},"r":1},{"ty":"tr","p":{"a":0,"k":[256,143]},"a":{"a":0,"k":[256,143]},"s":{"a":1,"k":[{"t":0,"s":[100,100],"i":{"x":[0.5,0.5],"y":[1,1]},"o":{"x":[0.5,0.5],"y":[0,0]}},{"t":84,"s":[100,100],"i":{"x":[0.5,0.5],"y":[1,1]},"o":{"x":[0.5,0.5],"y":[0,0]}},{"t":90,"s":[100,8],"i":{"x":[0.5,0.5],"y":[1,1]},"o":{"x":[0.5,0.5],"y":[0,0]}},{"t":96,"s":[100,100],"i":{"x":[0.5,0.5],"y":[1,1]},"o":{"x":[0.5,0.5],"y":[0,0]}},{"t":150,"s":[100,100]}]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}}]},{"ty":"gr","nm":"nose","it":[{"ty":"sh","ks":{"a":0,"k":{"c":true,"v":[[256,213],[271,224],[256,235],[241,224]],"o":[[8.28,0],[0,6.08],[-8.28,0],[0,-6.08]],"i":[[-8.28,0],[0,-6.08],[8.28,0],[0,6.08]]}}},{"ty":"fl","c":{"a":0,"k":[0.227,0.114,0.169,1]},"o":{"a":0,"k":100},"r":1},{"ty":"tr","p":{"a":0,"k":[0,0]},"a":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}}]},{"ty":"gr","nm":"cheeks","it":[{"ty":"sh","ks":{"a":0,"k":{"c":true,"v":[[256,234],[164,134],[224,160],[256,206],[288,160],[348,134]],"o":[[-48,-30],[22,0],[16,18],[6,-6],[16,-18],[-10,32]],"i":[[48,-30],[10,32],[-16,-18],[-6,-6],[-16,18],[-22,0]]}}},{"ty":"fl","c":{"a":0,"k":[1.0,0.91,0.851,1]},"o":{"a":0,"k":100},"r":1},{"ty":"tr","p":{"a":0,"k":[0,0]},"a":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}}]},{"ty":"gr","nm":"ears","it":[{"ty":"sh","ks":{"a":0,"k":{"c":true,"v":[[177,56],[208,94],[176,124]],"o":[[11,14],[-14,6],[-6,-24]],"i":[[-7,20],[-10,-12],[8,-14]]}}},{"ty":"sh","ks":{"a":0,"k":{"c":true,"v":[[335,56],[304,94],[336,124]],"o":[[-11,14],[14,6],[6,-24]],"i":[[7,20],[10,-12],[-8,-14]]}}},{"ty":"fl","c":{"a":0,"k":[0.227,0.114,0.169,1]},"o":{"a":0,"k":100},"r":1},{"ty":"tr","p":{"a":0,"k":[0,0]},"a":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}}]},{"ty":"gr","nm":"face","it":[{"ty":"sh","ks":{"a":0,"k":{"c":true,"v":[[256,90],[220,88],[176,30],[158,42],[164,134],[256,234],[348,134],[354,42],[336,30],[292,88]],"o":[[-12,-4],[-14,-18],[-10,-6],[-6,34],[10,32],[48,-30],[10,-26],[-2,-12],[-16,20],[-12,-3]],"i":[[12,-4],[12,-3],[16,20],[2,-12],[-10,-26],[-48,-30],[-10,32],[6,34],[10,-6],[14,-18]]}}},{"ty":"fl","c":{"a":0,"k":[0.933,0.424,0.169,1]},"o":{"a":0,"k":100},"r":1},{"ty":"tr","p":{"a":0,"k":[0,0]},"a":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}}]}],"ip":0,"op":150,"st":0,"bm":0}],"markers":[]}
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index 57b7af8..3b6062b 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -6,7 +6,7 @@
+ -->
+ <resources xmlns:xliff="urn:oasis:names:tc:xliff:document:1.2">
+     <string name="app_name">Setup Wizard</string>
+-    <string name="os_name" translatable="false">LineageOS</string>
++    <string name="os_name" translatable="false">FoxiROM</string>
+ 
+     <string name="lineage_wizard_script_uri" translatable="false">android.resource://org.foxirom.setupwizard/raw/lineage_wizard_script</string>
+     <string name="lineage_wizard_script_user_uri" translatable="false">android.resource://org.foxirom.setupwizard/raw/lineage_wizard_script_user</string>

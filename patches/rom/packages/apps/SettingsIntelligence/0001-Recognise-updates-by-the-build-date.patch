@@ -1,0 +1,44 @@
+Subject: [PATCH] Recognise updates by the build date
+
+See frameworks/base 0006.
+---
+diff --git a/src/com/android/settings/intelligence/search/indexing/IndexDatabaseHelper.java b/src/com/android/settings/intelligence/search/indexing/IndexDatabaseHelper.java
+index f38fc55..d3b8e3e 100644
+--- a/src/com/android/settings/intelligence/search/indexing/IndexDatabaseHelper.java
++++ b/src/com/android/settings/intelligence/search/indexing/IndexDatabaseHelper.java
+@@ -171,7 +171,7 @@ public class IndexDatabaseHelper extends SQLiteOpenHelper {
+                     ")";
+     private static final String INSERT_BUILD_VERSION =
+             "INSERT INTO " + Tables.TABLE_META_INDEX +
+-                    " VALUES ('" + Build.VERSION.INCREMENTAL + "');";
++                    " VALUES ('" + String.valueOf(Build.TIME) + "');";
+ 
+     private static final String SELECT_BUILD_VERSION =
+             "SELECT " + MetaColumns.BUILD + " FROM " + Tables.TABLE_META_INDEX + " LIMIT 1;";
+@@ -212,7 +212,7 @@ public class IndexDatabaseHelper extends SQLiteOpenHelper {
+ 
+         Log.i(TAG, "Using schema version: " + db.getVersion());
+ 
+-        if (!Build.VERSION.INCREMENTAL.equals(getBuildVersion(db))) {
++        if (!String.valueOf(Build.TIME).equals(getBuildVersion(db))) {
+             Log.w(TAG, "Index needs to be rebuilt as build-version is not the same");
+             // We need to drop the tables and recreate them
+             reconstruct(db);
+@@ -297,7 +297,7 @@ public class IndexDatabaseHelper extends SQLiteOpenHelper {
+      */
+     static void setIndexed(Context context, List<ResolveInfo> providers) {
+         final String localeStr = Locale.getDefault().toString();
+-        final String fingerprint = Build.VERSION.INCREMENTAL;
++        final String fingerprint = String.valueOf(Build.TIME);
+         final String providerVersionedNames =
+                 IndexDatabaseHelper.buildProviderVersionedNames(context, providers);
+         final String devicePolicyResourcesVersion = context.getSystemService(
+@@ -322,7 +322,7 @@ public class IndexDatabaseHelper extends SQLiteOpenHelper {
+      */
+     static boolean isFullIndex(Context context, List<ResolveInfo> providers) {
+         final String localeStr = Locale.getDefault().toString();
+-        final String fingerprint = Build.VERSION.INCREMENTAL;
++        final String fingerprint = String.valueOf(Build.TIME);
+         final String providerVersionedNames =
+                 IndexDatabaseHelper.buildProviderVersionedNames(context, providers);
+         final SharedPreferences prefs = context

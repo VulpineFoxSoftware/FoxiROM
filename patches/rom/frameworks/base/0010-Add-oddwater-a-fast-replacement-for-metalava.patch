@@ -1,0 +1,712 @@
+Subject: [PATCH] Add oddwater, a fast replacement for metalava
+
+Only for the exportable stubs, which the hidden API list needs. metalava made them from all framework sources, up to 265
+seconds for each of the three, after every change. oddwater needs 0.2 seconds, and gives exactly the same hidden API list.
+---
+diff --git a/api/StubLibraries.bp b/api/StubLibraries.bp
+index 71361fece..de51713de 100644
+--- a/api/StubLibraries.bp
++++ b/api/StubLibraries.bp
+@@ -368,7 +368,7 @@ java_library {
+     name: "android-non-updatable.stubs.exportable",
+     defaults: ["android-non-updatable_defaults"],
+     static_libs: [
+-        "android-non-updatable.stubs.exportable.from-source",
++        "android-non-updatable.stubs.exportable.from-oddwater",
+     ],
+ }
+ 
+@@ -393,7 +393,7 @@ java_library {
+     name: "android-non-updatable.stubs.exportable.system",
+     defaults: ["android-non-updatable_defaults"],
+     static_libs: [
+-        "android-non-updatable.stubs.exportable.system.from-source",
++        "android-non-updatable.stubs.exportable.system.from-oddwater",
+     ],
+ }
+ 
+@@ -439,7 +439,7 @@ java_library {
+     name: "android-non-updatable.stubs.exportable.test",
+     defaults: ["android-non-updatable_defaults"],
+     static_libs: [
+-        "android-non-updatable.stubs.exportable.test.from-source",
++        "android-non-updatable.stubs.exportable.test.from-oddwater",
+     ],
+ }
+ 
+@@ -464,6 +464,51 @@ java_library {
+     ],
+ }
+ 
++// The same APIs as in the exportable from-source modules, but made from the stubs with all APIs by
++// removing the ones whose flag is off. That takes less than a second, and changes in the framework
++// sources don't matter, only the ones in the current.txt files.
++oddwater_tools = [
++    "aconfig",
++    "oddwater",
++]
++
++oddwater_srcs = [
++    ":framework-minus-apex-aconfig-declarations{.combined_proto}",
++    ":metalava-sdk-android-jars",
++]
++
++oddwater_cmd = "$(location aconfig) dump-cache --dedup " +
++    "--cache $(location :framework-minus-apex-aconfig-declarations{.combined_proto}) " +
++    "--filter='state:ENABLED+permission:READ_ONLY' " +
++    "--format='{fully_qualified_name}' --out $(genDir)/flags.txt && " +
++    "previous=$$(echo $(locations :metalava-sdk-android-jars) | tr ' ' '\\n' | " +
++    "grep -E \"/[0-9.]+/$$api/android.jar\" | sort -V | tail -n 1) && " +
++    "$(location oddwater) -i $$stubs -o $(out) -flags $(genDir)/flags.txt -previous $$previous"
++
++java_genrule {
++    name: "android-non-updatable.stubs.exportable.from-oddwater",
++    tools: oddwater_tools,
++    srcs: oddwater_srcs + [":android-non-updatable.stubs{.jar}"],
++    out: ["android-non-updatable.stubs.exportable.jar"],
++    cmd: "api=public && stubs=$(location :android-non-updatable.stubs{.jar}) && " + oddwater_cmd,
++}
++
++java_genrule {
++    name: "android-non-updatable.stubs.exportable.system.from-oddwater",
++    tools: oddwater_tools,
++    srcs: oddwater_srcs + [":android-non-updatable.stubs.system{.jar}"],
++    out: ["android-non-updatable.stubs.exportable.system.jar"],
++    cmd: "api=system && stubs=$(location :android-non-updatable.stubs.system{.jar}) && " + oddwater_cmd,
++}
++
++java_genrule {
++    name: "android-non-updatable.stubs.exportable.test.from-oddwater",
++    tools: oddwater_tools,
++    srcs: oddwater_srcs + [":android-non-updatable.stubs.test{.jar}"],
++    out: ["android-non-updatable.stubs.exportable.test.jar"],
++    cmd: "api=test && stubs=$(location :android-non-updatable.stubs.test{.jar}) && " + oddwater_cmd,
++}
++
+ java_library {
+     name: "android-non-updatable.stubs.from-source",
+     defaults: [
+diff --git a/tools/oddwater/Android.bp b/tools/oddwater/Android.bp
+new file mode 100644
+index 000000000..0bcdc5e64
+--- /dev/null
++++ b/tools/oddwater/Android.bp
+@@ -0,0 +1,8 @@
++package {
++    default_applicable_licenses: ["frameworks_base_license"],
++}
++
++blueprint_go_binary {
++    name: "oddwater",
++    srcs: ["oddwater.go"],
++}
+diff --git a/tools/oddwater/oddwater.go b/tools/oddwater/oddwater.go
+new file mode 100644
+index 000000000..be28c9741
+--- /dev/null
++++ b/tools/oddwater/oddwater.go
+@@ -0,0 +1,604 @@
++// Oddwater removes APIs which are switched off from a jar of stubs.
++//
++// It replaces metalava for one job: metalava makes "exportable" stubs (without the APIs whose
++// aconfig flag is off) by reading all framework sources, again after every change. But the stubs
++// made from the current.txt files already have all APIs, and each flagged one has a @FlaggedApi
++// annotation in its class file. So this only drops classes, fields and methods, and compiles
++// nothing.
++//
++// The rules are the same as in metalava (DefaultAnnotationManager.getShowabilityForItem):
++//   - an API is off if its flag isn't in the list of released flags
++//   - everything inside a class which is off is off too
++//   - a method which overrides a method which is off is off too
++//   - an API which was already in the last release stays, whatever its flag says. That includes
++//     methods which only moved to a super class, if the new place is off.
++package main
++
++import (
++	"archive/zip"
++	"encoding/binary"
++	"errors"
++	"flag"
++	"fmt"
++	"io"
++	"os"
++	"sort"
++	"strings"
++	"time"
++)
++
++const (
++	flaggedApi = "Landroid/annotation/FlaggedApi;"
++
++	accPrivate   = 0x0002
++	accStatic    = 0x0008
++	accNative    = 0x0100
++	accInterface = 0x0200
++	accAbstract  = 0x0400
++)
++
++type member struct {
++	name, desc string
++	access     uint16
++	flag       string // empty: no @FlaggedApi
++	start, end int    // in the data of the class
++	off        bool
++}
++
++func (m *member) key() string { return m.name + ":" + m.desc }
++
++// class is a parsed class file. Only the parts which are needed to drop members are kept.
++type class struct {
++	data       []byte
++	pool       []poolEntry
++	access     uint16
++	name       string
++	super      string
++	interfaces []string
++	flag       string
++	off        bool
++	fields     []*member
++	methods    []*member
++	restored   []*member // from the last release, not in the data
++
++	poolEnd         int
++	interfacesStart int // of the count
++	attributesStart int
++}
++
++type poolEntry struct {
++	utf8  string
++	index uint16 // for CONSTANT_Class
++}
++
++// reader reads big endian numbers and remembers if it went past the end.
++type reader struct {
++	data []byte
++	pos  int
++	bad  bool
++}
++
++func (r *reader) skip(n int) int {
++	start := r.pos
++	if n < 0 || n > len(r.data)-r.pos {
++		r.bad = true
++		r.pos = len(r.data)
++		return start
++	}
++	r.pos += n
++	return start
++}
++
++func (r *reader) u1() int {
++	i := r.skip(1)
++	if r.bad {
++		return 0
++	}
++	return int(r.data[i])
++}
++
++func (r *reader) u2() uint16 {
++	i := r.skip(2)
++	if r.bad {
++		return 0
++	}
++	return binary.BigEndian.Uint16(r.data[i:])
++}
++
++func (r *reader) u4() int {
++	i := r.skip(4)
++	if r.bad {
++		return 0
++	}
++	return int(binary.BigEndian.Uint32(r.data[i:]))
++}
++
++func (c *class) utf8(i uint16) string {
++	if int(i) < len(c.pool) {
++		return c.pool[i].utf8
++	}
++	return ""
++}
++
++func (c *class) className(i uint16) string {
++	if int(i) < len(c.pool) {
++		return c.utf8(c.pool[i].index)
++	}
++	return ""
++}
++
++func parseClass(data []byte) (*class, error) {
++	r := &reader{data: data}
++	c := &class{data: data}
++	if r.u4() != 0xCAFEBABE {
++		return nil, errors.New("not a class file")
++	}
++	r.skip(4)
++	count := int(r.u2())
++	c.pool = make([]poolEntry, count)
++	for i := 1; i < count && !r.bad; i++ {
++		switch tag := r.u1(); tag {
++		case 1:
++			n := int(r.u2())
++			if start := r.skip(n); !r.bad {
++				c.pool[i].utf8 = string(data[start : start+n])
++			}
++		case 7:
++			c.pool[i].index = r.u2()
++		case 8, 16, 19, 20:
++			r.skip(2)
++		case 15:
++			r.skip(3)
++		case 3, 4, 9, 10, 11, 12, 17, 18:
++			r.skip(4)
++		case 5, 6: // long and double use two entries
++			r.skip(8)
++			i++
++		default:
++			return nil, fmt.Errorf("unknown constant pool tag %d", tag)
++		}
++	}
++	c.poolEnd = r.pos
++	c.access = r.u2()
++	c.name = c.className(r.u2())
++	c.super = c.className(r.u2())
++	c.interfacesStart = r.pos
++	for i := int(r.u2()); i > 0 && !r.bad; i-- {
++		c.interfaces = append(c.interfaces, c.className(r.u2()))
++	}
++	c.fields = c.parseMembers(r)
++	c.methods = c.parseMembers(r)
++	c.attributesStart = r.pos
++	c.flag = c.parseAttributes(r)
++	if r.bad || r.pos != len(data) {
++		return nil, errors.New("damaged class file")
++	}
++	return c, nil
++}
++
++func (c *class) parseMembers(r *reader) []*member {
++	var members []*member
++	for i := int(r.u2()); i > 0 && !r.bad; i-- {
++		m := &member{start: r.pos}
++		m.access = r.u2()
++		m.name = c.utf8(r.u2())
++		m.desc = c.utf8(r.u2())
++		m.flag = c.parseAttributes(r)
++		m.end = r.pos
++		members = append(members, m)
++	}
++	return members
++}
++
++// parseAttributes returns the flag in @FlaggedApi, if there is one.
++func (c *class) parseAttributes(r *reader) string {
++	flag := ""
++	for i := int(r.u2()); i > 0 && !r.bad; i-- {
++		name := c.utf8(r.u2())
++		n := r.u4()
++		start := r.skip(n)
++		if r.bad || (name != "RuntimeInvisibleAnnotations" && name != "RuntimeVisibleAnnotations") {
++			continue
++		}
++		a := &reader{data: r.data[start : start+n]}
++		for j := int(a.u2()); j > 0 && !a.bad; j-- {
++			if f := c.parseAnnotation(a); f != "" {
++				flag = f
++			}
++		}
++		r.bad = r.bad || a.bad
++	}
++	return flag
++}
++
++func (c *class) parseAnnotation(r *reader) string {
++	isFlag := c.utf8(r.u2()) == flaggedApi
++	flag := ""
++	for i := int(r.u2()); i > 0 && !r.bad; i-- {
++		name := c.utf8(r.u2())
++		value := c.parseElementValue(r)
++		if isFlag && name == "value" {
++			flag = value
++		}
++	}
++	return flag
++}
++
++// parseElementValue returns the value if it's a string.
++func (c *class) parseElementValue(r *reader) string {
++	switch r.u1() {
++	case 's':
++		return c.utf8(r.u2())
++	case 'e':
++		r.skip(4)
++	case '@':
++		c.parseAnnotation(r)
++	case '[':
++		for i := int(r.u2()); i > 0 && !r.bad; i-- {
++			c.parseElementValue(r)
++		}
++	default:
++		r.skip(2)
++	}
++	return ""
++}
++
++type api struct {
++	classes  map[string]*class
++	released map[string]bool
++	previous map[string]bool // "class" and "class.name:desc", may be nil
++
++	previousClasses map[string]*class
++}
++
++func outerName(name string) string {
++	if i := strings.LastIndexByte(name, '$'); i > 0 {
++		return name[:i]
++	}
++	return ""
++}
++
++func (a *api) isOff(flag string) bool { return flag != "" && !a.released[flag] }
++
++// isClassOff returns whether a class, or one around it, is off.
++func (a *api) isClassOff(name string) bool {
++	c := a.classes[name]
++	if c == nil {
++		return false
++	}
++	return (a.isOff(c.flag) || a.isClassOff(outerName(name))) && !a.previous[name]
++}
++
++// overridesOff returns whether a super method, in this jar, is off.
++func (a *api) overridesOff(c *class, m *member, seen map[string]bool) bool {
++	for _, name := range append([]string{c.super}, c.interfaces...) {
++		super := a.classes[name]
++		if super == nil || seen[name] {
++			continue
++		}
++		seen[name] = true
++		for _, s := range super.methods {
++			if s.key() == m.key() && s.access&(accPrivate|accStatic) == 0 &&
++				(a.isOff(s.flag) || a.isOff(super.flag)) {
++				return true
++			}
++		}
++		if a.overridesOff(super, m, seen) {
++			return true
++		}
++	}
++	return false
++}
++
++func (a *api) mark() {
++	for name, c := range a.classes {
++		c.off = a.isClassOff(name)
++	}
++	for name, c := range a.classes {
++		if c.off {
++			continue
++		}
++		for _, m := range c.fields {
++			m.off = (a.isOff(m.flag) || a.isOff(c.flag)) && !a.previous[name+"."+m.key()]
++		}
++		for _, m := range c.methods {
++			off := a.isOff(m.flag) || a.isOff(c.flag)
++			if !off && !strings.HasPrefix(m.name, "<") && m.access&(accPrivate|accStatic) == 0 {
++				off = a.overridesOff(c, m, map[string]bool{})
++			}
++			m.off = off && !a.previous[name+"."+m.key()]
++		}
++	}
++}
++
++// inherits looks for a method in the super classes: whether one is there, and whether one is gone.
++func (a *api) inherits(c *class, key string) (found, gone bool) {
++	for _, name := range append([]string{c.super}, c.interfaces...) {
++		super := a.classes[name]
++		if super == nil {
++			continue
++		}
++		for _, s := range super.methods {
++			if s.key() == key && s.access&(accPrivate|accStatic) == 0 {
++				found = found || !(s.off || super.off)
++				gone = gone || s.off || super.off
++			}
++		}
++		f, g := a.inherits(super, key)
++		found, gone = found || f, gone || g
++	}
++	return found, gone
++}
++
++// restore finds the methods of the last release which moved to a super class where they are off.
++func (a *api) restore() {
++	for name, old := range a.previousClasses {
++		c := a.classes[name]
++		if c == nil || c.off {
++			continue
++		}
++		has := map[string]bool{}
++		for _, m := range c.methods {
++			has[m.key()] = true
++		}
++		for _, m := range old.methods {
++			if has[m.key()] || m.access&(accPrivate|accStatic) != 0 || strings.HasPrefix(m.name, "<") {
++				continue
++			}
++			if found, gone := a.inherits(c, m.key()); gone && !found {
++				c.restored = append(c.restored, m)
++			}
++		}
++	}
++}
++
++func appendU2(b []byte, n int) []byte { return append(b, byte(n>>8), byte(n)) }
++
++func appendMembers(out, data []byte, members []*member) []byte {
++	count := len(out)
++	out = appendU2(out, 0)
++	n := 0
++	for _, m := range members {
++		if !m.off {
++			out = append(out, data[m.start:m.end]...)
++			n++
++		}
++	}
++	binary.BigEndian.PutUint16(out[count:], uint16(n))
++	return out
++}
++
++// write returns the class file without everything which is off. The constant pool stays as it is.
++func (a *api) write(c *class) ([]byte, error) {
++	isOff := func(name string) bool { return a.classes[name] != nil && a.classes[name].off }
++	if isOff(c.super) {
++		return nil, fmt.Errorf("%s extends %s, which is off", c.name, c.super)
++	}
++	out := append([]byte{}, c.data[:c.poolEnd]...)
++	poolCount := len(c.pool)
++	if poolCount+2*len(c.restored) > 0xffff {
++		return nil, fmt.Errorf("%s: too many constants", c.name)
++	}
++	for _, m := range c.restored {
++		for _, s := range []string{m.name, m.desc} {
++			out = append(out, 1)
++			out = appendU2(out, len(s))
++			out = append(out, s...)
++		}
++	}
++	binary.BigEndian.PutUint16(out[8:], uint16(poolCount+2*len(c.restored)))
++	out = append(out, c.data[c.poolEnd:c.interfacesStart]...)
++	var kept []byte
++	for i, name := range c.interfaces {
++		if !isOff(name) {
++			kept = append(kept, c.data[c.interfacesStart+2+2*i:c.interfacesStart+4+2*i]...)
++		}
++	}
++	out = appendU2(out, len(kept)/2)
++	out = append(out, kept...)
++	out = appendMembers(out, c.data, c.fields)
++	methods := len(out)
++	out = appendMembers(out, c.data, c.methods)
++	for i, m := range c.restored {
++		// There's no code for this method, so it must be native, or abstract in an interface
++		access := (m.access &^ accAbstract) | accNative
++		if c.access&accInterface != 0 {
++			access = m.access | accAbstract
++		}
++		out = appendU2(out, int(access))
++		out = appendU2(out, poolCount+2*i)
++		out = appendU2(out, poolCount+2*i+1)
++		out = appendU2(out, 0)
++	}
++	binary.BigEndian.PutUint16(out[methods:],
++		binary.BigEndian.Uint16(out[methods:])+uint16(len(c.restored)))
++
++	r := &reader{data: c.data, pos: c.attributesStart}
++	n := int(r.u2())
++	out = appendU2(out, n)
++	for ; n > 0; n-- {
++		start := r.pos
++		name := c.utf8(r.u2())
++		r.skip(r.u4())
++		if name != "InnerClasses" {
++			out = append(out, c.data[start:r.pos]...)
++			continue
++		}
++		inner := &reader{data: c.data[:r.pos], pos: start + 6}
++		var entries []byte
++		for i := int(inner.u2()); i > 0; i-- {
++			entry := inner.skip(8)
++			if inner.bad {
++				return nil, fmt.Errorf("%s: damaged InnerClasses", c.name)
++			}
++			if !isOff(c.className(binary.BigEndian.Uint16(c.data[entry:]))) {
++				entries = append(entries, c.data[entry:entry+8]...)
++			}
++		}
++		out = append(out, c.data[start:start+2]...)
++		out = binary.BigEndian.AppendUint32(out, uint32(len(entries)+2))
++		out = appendU2(out, len(entries)/8)
++		out = append(out, entries...)
++	}
++	return out, nil
++}
++
++type jarEntry struct {
++	name  string
++	data  []byte
++	class *class
++}
++
++func readJar(path string) ([]jarEntry, error) {
++	jar, err := zip.OpenReader(path)
++	if err != nil {
++		return nil, err
++	}
++	defer jar.Close()
++	var entries []jarEntry
++	for _, f := range jar.File {
++		if strings.HasSuffix(f.Name, "/") {
++			continue
++		}
++		in, err := f.Open()
++		if err != nil {
++			return nil, err
++		}
++		data, err := io.ReadAll(in)
++		in.Close()
++		if err != nil {
++			return nil, fmt.Errorf("%s: %w", f.Name, err)
++		}
++		entry := jarEntry{name: f.Name, data: data}
++		if strings.HasSuffix(f.Name, ".class") {
++			if entry.class, err = parseClass(data); err != nil {
++				return nil, fmt.Errorf("%s: %w", f.Name, err)
++			}
++		}
++		entries = append(entries, entry)
++	}
++	return entries, nil
++}
++
++// readFlags reads the names of the released flags, one in each line.
++func readFlags(path string) (map[string]bool, error) {
++	data, err := os.ReadFile(path)
++	if err != nil {
++		return nil, err
++	}
++	flags := map[string]bool{}
++	for _, name := range strings.Fields(string(data)) {
++		flags[name] = true
++	}
++	if len(flags) == 0 {
++		return nil, fmt.Errorf("%s: no flags", path)
++	}
++	return flags, nil
++}
++
++func run(in, out, flagsPath, previousPath string, verbose bool) error {
++	entries, err := readJar(in)
++	if err != nil {
++		return err
++	}
++	a := &api{classes: map[string]*class{}}
++	if a.released, err = readFlags(flagsPath); err != nil {
++		return err
++	}
++	for _, e := range entries {
++		if e.class != nil {
++			a.classes[e.class.name] = e.class
++		}
++	}
++	if previousPath != "" {
++		a.previous = map[string]bool{}
++		a.previousClasses = map[string]*class{}
++		previous, err := readJar(previousPath)
++		if err != nil {
++			return err
++		}
++		for _, e := range previous {
++			if c := e.class; c != nil {
++				a.previous[c.name] = true
++				a.previousClasses[c.name] = c
++				for _, m := range append(c.fields, c.methods...) {
++					a.previous[c.name+"."+m.key()] = true
++				}
++			}
++		}
++	}
++	a.mark()
++	a.restore()
++
++	if verbose {
++		var changed []string
++		for name, c := range a.classes {
++			if c.off {
++				changed = append(changed, "-"+name)
++				continue
++			}
++			for _, m := range append(c.fields, c.methods...) {
++				if m.off {
++					changed = append(changed, "-"+name+"."+m.key())
++				}
++			}
++			for _, m := range c.restored {
++				changed = append(changed, "+"+name+"."+m.key())
++			}
++		}
++		sort.Strings(changed)
++		fmt.Println(strings.Join(changed, "\n"))
++	}
++
++	file, err := os.Create(out)
++	if err != nil {
++		return err
++	}
++	defer file.Close()
++	jar := zip.NewWriter(file)
++	for _, e := range entries {
++		data := e.data
++		if e.class != nil {
++			if e.class.off {
++				continue
++			}
++			if data, err = a.write(e.class); err != nil {
++				return err
++			}
++		}
++		// Always the same date, so that the same input gives the same file
++		w, err := jar.CreateHeader(&zip.FileHeader{
++			Name:     e.name,
++			Method:   zip.Store,
++			Modified: time.Date(2008, 1, 1, 0, 0, 0, 0, time.UTC),
++		})
++		if err != nil {
++			return err
++		}
++		if _, err := w.Write(data); err != nil {
++			return err
++		}
++	}
++	if err := jar.Close(); err != nil {
++		return err
++	}
++	return file.Close()
++}
++
++func main() {
++	in := flag.String("i", "", "jar with the stubs of all APIs")
++	out := flag.String("o", "", "jar to write")
++	flags := flag.String("flags", "", "file with the names of the released flags")
++	previous := flag.String("previous", "", "jar with the stubs of the last release (optional)")
++	verbose := flag.Bool("v", false, "print what was removed (-) and restored (+)")
++	flag.Parse()
++	if *in == "" || *out == "" || *flags == "" || flag.NArg() != 0 {
++		flag.Usage()
++		os.Exit(2)
++	}
++	if err := run(*in, *out, *flags, *previous, *verbose); err != nil {
++		os.Remove(*out)
++		fmt.Fprintln(os.Stderr, "oddwater:", err)
++		os.Exit(1)
++	}
++}

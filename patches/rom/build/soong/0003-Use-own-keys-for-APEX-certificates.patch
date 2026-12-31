@@ -1,0 +1,25 @@
+Subject: [PATCH] Use own keys for APEX certificates
+
+The certificates of the APEX files (and the apps in them) are public. apex_key already prefers keys next to the
+default certificate, do the same for android_app_certificate.
+---
+diff --git a/java/app.go b/java/app.go
+index 27dde0b..949edcf 100644
+--- a/java/app.go
++++ b/java/app.go
+@@ -2105,6 +2105,15 @@ func (c *AndroidAppCertificate) GenerateAndroidBuildActions(ctx android.ModuleCo
+ 		Key: android.PathForModuleSrc(ctx, cert+".pk8"),
+ 	}
+ 
++	// The keys in the source tree are public. Prefer the one with the same name next to the default certificate,
++	// like apex_key does it.
++	own := ctx.Config().ApexKeyDir(ctx)
++	ownPem := own.Join(ctx, filepath.Base(cert)+".x509.pem")
++	ownKey := own.Join(ctx, filepath.Base(cert)+".pk8")
++	if android.ExistentPathForSource(ctx, ownPem.String()).Valid() && android.ExistentPathForSource(ctx, ownKey.String()).Valid() {
++		c.Certificate = Certificate{Pem: ownPem, Key: ownKey}
++	}
++
+ 	android.SetProvider(ctx, AndroidAppCertificateInfoProvider, AndroidAppCertificateInfo{
+ 		Certificate: c.Certificate,
+ 	})

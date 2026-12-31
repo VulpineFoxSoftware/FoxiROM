@@ -1,0 +1,103 @@
+Subject: [PATCH] Animate the icon of every clock app
+
+Only the clock of the ROM had moving hands. Also reads the names which Google's clock uses.
+---
+diff --git a/iconloaderlib/src/com/android/launcher3/icons/ClockDrawableWrapper.kt b/iconloaderlib/src/com/android/launcher3/icons/ClockDrawableWrapper.kt
+index 6af97b7..3b3e79b 100644
+--- a/iconloaderlib/src/com/android/launcher3/icons/ClockDrawableWrapper.kt
++++ b/iconloaderlib/src/com/android/launcher3/icons/ClockDrawableWrapper.kt
+@@ -37,6 +37,7 @@ import com.android.launcher3.icons.FastBitmapDrawableDelegate.DelegateFactory
+ import com.android.launcher3.icons.GraphicsUtils.getColorMultipliedFilter
+ import com.android.launcher3.icons.GraphicsUtils.resizeToContentSize
+ import java.util.Calendar
++import java.util.TimeZone
+ import java.util.concurrent.TimeUnit.MINUTES
+ 
+ /**
+@@ -96,6 +97,8 @@ private constructor(base: AdaptiveIconDrawable, private val animationInfo: Clock
+     ) : DelegateFactory {
+ 
+         fun applyTime(time: Calendar, foregroundDrawable: LayerDrawable): Boolean {
++            // The launcher only reloads the icon of the ROM's clock when the time zone changes
++            time.timeZone = TimeZone.getDefault()
+             time.timeInMillis = System.currentTimeMillis()
+ 
+             // We need to rotate by the difference from the default time if one is specified.
+@@ -224,14 +227,16 @@ private constructor(base: AdaptiveIconDrawable, private val animationInfo: Clock
+         // will only happen in case of any change.
+         val TICK_MS: Long = if (DISABLE_SECONDS) MINUTES.toMillis(1) else 200L
+ 
+-        private const val LAUNCHER_PACKAGE = "com.android.launcher3"
+-        private const val ROUND_ICON_METADATA_KEY = "$LAUNCHER_PACKAGE.LEVEL_PER_TICK_ICON_ROUND"
+-        private const val HOUR_INDEX_METADATA_KEY = "$LAUNCHER_PACKAGE.HOUR_LAYER_INDEX"
+-        private const val MINUTE_INDEX_METADATA_KEY = "$LAUNCHER_PACKAGE.MINUTE_LAYER_INDEX"
+-        private const val SECOND_INDEX_METADATA_KEY = "$LAUNCHER_PACKAGE.SECOND_LAYER_INDEX"
+-        private const val DEFAULT_HOUR_METADATA_KEY = "$LAUNCHER_PACKAGE.DEFAULT_HOUR"
+-        private const val DEFAULT_MINUTE_METADATA_KEY = "$LAUNCHER_PACKAGE.DEFAULT_MINUTE"
+-        private const val DEFAULT_SECOND_METADATA_KEY = "$LAUNCHER_PACKAGE.DEFAULT_SECOND"
++        // The second one is used by Google's clock
++        private val LAUNCHER_PACKAGES =
++            listOf("com.android.launcher3", "com.google.android.apps.nexuslauncher")
++        private const val ROUND_ICON_METADATA_KEY = ".LEVEL_PER_TICK_ICON_ROUND"
++        private const val HOUR_INDEX_METADATA_KEY = ".HOUR_LAYER_INDEX"
++        private const val MINUTE_INDEX_METADATA_KEY = ".MINUTE_LAYER_INDEX"
++        private const val SECOND_INDEX_METADATA_KEY = ".SECOND_LAYER_INDEX"
++        private const val DEFAULT_HOUR_METADATA_KEY = ".DEFAULT_HOUR"
++        private const val DEFAULT_MINUTE_METADATA_KEY = ".DEFAULT_MINUTE"
++        private const val DEFAULT_SECOND_METADATA_KEY = ".DEFAULT_SECOND"
+ 
+         /* Number of levels to jump per second for the second hand */
+         private const val LEVELS_PER_SECOND = 10
+@@ -266,9 +271,12 @@ private constructor(base: AdaptiveIconDrawable, private val animationInfo: Clock
+             val appInfo =
+                 pm.getApplicationInfo(pkg, MATCH_UNINSTALLED_PACKAGES or GET_META_DATA)
+                     ?: return null
+-            val res = pm.getResourcesForApplication(appInfo)
+             val metadata = appInfo.metaData ?: return null
+-            val drawableId = metadata.getInt(ROUND_ICON_METADATA_KEY, 0)
++            val prefix =
++                LAUNCHER_PACKAGES.find { metadata.getInt(it + ROUND_ICON_METADATA_KEY, 0) != 0 }
++                    ?: return null
++            val res = pm.getResourcesForApplication(appInfo)
++            val drawableId = metadata.getInt(prefix + ROUND_ICON_METADATA_KEY, 0)
+             val drawable =
+                 res.getDrawableForDensity(drawableId, iconDpi)?.mutate() as? AdaptiveIconDrawable
+                     ?: return null
+@@ -277,7 +285,7 @@ private constructor(base: AdaptiveIconDrawable, private val animationInfo: Clock
+             val layerCount = foreground.numberOfLayers
+ 
+             fun getLayerIndex(key: String) =
+-                metadata.getInt(key, INVALID_VALUE).let {
++                metadata.getInt(prefix + key, INVALID_VALUE).let {
+                     if (it < 0 || it >= layerCount) INVALID_VALUE else it
+                 }
+             var animInfo =
+@@ -285,9 +293,9 @@ private constructor(base: AdaptiveIconDrawable, private val animationInfo: Clock
+                     hourLayerIndex = getLayerIndex(HOUR_INDEX_METADATA_KEY),
+                     minuteLayerIndex = getLayerIndex(MINUTE_INDEX_METADATA_KEY),
+                     secondLayerIndex = getLayerIndex(SECOND_INDEX_METADATA_KEY),
+-                    defaultHour = metadata.getInt(DEFAULT_HOUR_METADATA_KEY, 0),
+-                    defaultMinute = metadata.getInt(DEFAULT_MINUTE_METADATA_KEY, 0),
+-                    defaultSecond = metadata.getInt(DEFAULT_SECOND_METADATA_KEY, 0),
++                    defaultHour = metadata.getInt(prefix + DEFAULT_HOUR_METADATA_KEY, 0),
++                    defaultMinute = metadata.getInt(prefix + DEFAULT_MINUTE_METADATA_KEY, 0),
++                    defaultSecond = metadata.getInt(prefix + DEFAULT_SECOND_METADATA_KEY, 0),
+                     baseDrawableState = drawable.constantState!!,
+                 )
+ 
+diff --git a/iconloaderlib/src/com/android/launcher3/icons/IconProvider.java b/iconloaderlib/src/com/android/launcher3/icons/IconProvider.java
+index c79bedd..b2f3f2a 100644
+--- a/iconloaderlib/src/com/android/launcher3/icons/IconProvider.java
++++ b/iconloaderlib/src/com/android/launcher3/icons/IconProvider.java
+@@ -133,8 +133,9 @@ public class IconProvider {
+         Drawable icon = null;
+         if (mCalendar != null && mCalendar.getPackageName().equals(packageName)) {
+             icon = loadCalendarDrawable(iconDpi, td);
+-        } else if (mClock != null && mClock.getPackageName().equals(packageName)) {
+-            icon = ClockDrawableWrapper.forPackage(mContext, mClock.getPackageName(), iconDpi);
++        } else if (mClock != null) {
++            // Any clock app which describes its icon, not only the one of the ROM. Null for all others.
++            icon = ClockDrawableWrapper.forPackage(mContext, packageName, iconDpi);
+         }
+         if (icon == null) {
+             icon = loadPackageIconWithFallback(info, appInfo, iconDpi);

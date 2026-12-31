@@ -1,0 +1,44 @@
+Subject: [PATCH] Make more apps optional
+
+Camera, Clock, Contacts, Messaging and Phone. They are installed by default. Needs 0015.
+---
+diff --git a/components/foxirom-components.xml b/components/foxirom-components.xml
+index 73641d7..1eeb4b2 100644
+--- a/components/foxirom-components.xml
++++ b/components/foxirom-components.xml
+@@ -8,6 +8,35 @@
+      Android reads this file too: it decides which apps a new user gets. An update of the ROM never uninstalls
+      an app which was already there. -->
+ <config>
++    <!-- Installed by default. The ones for calls and messages can only be uninstalled while another app is the
++         default one, see DefaultAppsService in frameworks/base.
++         Files is not in this list, because all apps need it to open and save files. -->
++    <install-in-user-type package="com.android.contacts">
++        <install-in user-type="SYSTEM" />
++        <install-in user-type="FULL" />
++        <install-in user-type="PROFILE" />
++    </install-in-user-type>
++    <install-in-user-type package="com.android.deskclock">
++        <install-in user-type="SYSTEM" />
++        <install-in user-type="FULL" />
++        <install-in user-type="PROFILE" />
++    </install-in-user-type>
++    <install-in-user-type package="com.android.dialer">
++        <install-in user-type="SYSTEM" />
++        <install-in user-type="FULL" />
++        <install-in user-type="PROFILE" />
++    </install-in-user-type>
++    <install-in-user-type package="com.android.messaging">
++        <install-in user-type="SYSTEM" />
++        <install-in user-type="FULL" />
++        <install-in user-type="PROFILE" />
++    </install-in-user-type>
++    <install-in-user-type package="org.lineageos.aperture">
++        <install-in user-type="SYSTEM" />
++        <install-in user-type="FULL" />
++        <install-in user-type="PROFILE" />
++    </install-in-user-type>
++
+     <!-- Not installed by default -->
+     <install-in-user-type package="com.android.calculator2">
+         <do-not-install-in user-type="SYSTEM" />

@@ -1,0 +1,15 @@
+Subject: [PATCH] Add the apps of FoxiROM
+
+They are in foxirom/ in the project.
+---
+diff --git a/config/common_mobile.mk b/config/common_mobile.mk
+index da8a3b3..be42220 100644
+--- a/config/common_mobile.mk
++++ b/config/common_mobile.mk
+@@ -128,3 +128,6 @@ PRODUCT_PACKAGES += \
+ 
+ # microG, not installed by default. Added by FoxiROM's make-source.sh.
+ $(call inherit-product-if-exists, vendor/foxirom/microg/microg.mk)
++
++# Our own apps. Added by FoxiROM's make-source.sh too.
++$(call inherit-product-if-exists, vendor/foxirom/apps/foxirom.mk)

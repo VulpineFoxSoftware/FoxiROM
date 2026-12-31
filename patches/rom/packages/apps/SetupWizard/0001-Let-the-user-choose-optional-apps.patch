@@ -1,0 +1,1451 @@
+Subject: [PATCH] Let the user choose optional apps
+
+A page of the wizard and in Settings > Apps, for system apps and for bundled APKs like microG.
+The package name is org.foxirom.setupwizard now. The upstream code keeps its folders, so updates still apply.
+---
+diff --git a/app/Android.bp b/app/Android.bp
+index 636155a..ff6894b 100644
+--- a/app/Android.bp
++++ b/app/Android.bp
+@@ -5,14 +5,19 @@
+ 
+ android_app {
+     name: "LineageSetupWizard",
++    package_name: "org.foxirom.setupwizard",
+ 
+-    srcs: ["src/main/java/**/*.kt"],
++    srcs: [
++        "src/main/java/**/*.kt",
++        // In frameworks/base/packages/PackageInstaller
++        ":foxirom-apk-bundle",
++    ],
+     resource_dirs: ["src/main/res"],
+     manifest: "src/main/AndroidManifest.xml",
+ 
+     certificate: "platform",
+     privileged: true,
+-    privapp_allowlist: "org.lineageos.setupwizard.xml",
++    privapp_allowlist: "org.foxirom.setupwizard.xml",
+     system_ext_specific: true,
+     platform_apis: true,
+ 
+diff --git a/app/org.lineageos.setupwizard.xml b/app/org.foxirom.setupwizard.xml
+similarity index 83%
+rename from app/org.lineageos.setupwizard.xml
+rename to app/org.foxirom.setupwizard.xml
+index 9f9af33..1c56661 100644
+--- a/app/org.lineageos.setupwizard.xml
++++ b/app/org.foxirom.setupwizard.xml
+@@ -4,11 +4,13 @@
+      SPDX-License-Identifier: Apache-2.0
+ -->
+ <permissions>
+-    <privapp-permissions package="org.lineageos.setupwizard">
++    <privapp-permissions package="org.foxirom.setupwizard">
+         <permission name="android.permission.BACKUP" />
+         <permission name="android.permission.CHANGE_COMPONENT_ENABLED_STATE" />
+         <permission name="android.permission.CHANGE_CONFIGURATION" />
++        <permission name="android.permission.DELETE_PACKAGES" />
+         <permission name="android.permission.GET_ACCOUNTS_PRIVILEGED" />
++        <permission name="android.permission.INSTALL_PACKAGES" />
+         <permission name="android.permission.INTERACT_ACROSS_USERS" />
+         <permission name="android.permission.MANAGE_USERS" />
+         <permission name="android.permission.READ_PRIVILEGED_PHONE_STATE" />
+diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
+index 79f47ed..a61faac 100644
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -33,6 +33,9 @@
+     <uses-permission android:name="lineageos.permission.FINISH_SETUP" />
+     <uses-permission android:name="lineageos.permission.WRITE_SETTINGS" />
+     <uses-permission android:name="lineageos.permission.WRITE_SECURE_SETTINGS" />
++    <uses-permission android:name="android.permission.DELETE_PACKAGES" />
++    <uses-permission android:name="android.permission.INSTALL_PACKAGES" />
++    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+ 
+     <permission
+         android:name="lineageos.permission.FINISH_SETUP"
+@@ -316,6 +319,39 @@
+             </intent-filter>
+         </activity>
+ 
++        <!-- A page of the wizard, and in the settings below "Apps" -->
++        <activity
++            android:name="org.foxirom.setupwizard.ComponentsActivity"
++            android:label="@string/foxirom_components"
++            android:configChanges="mcc|mnc"
++            android:immersive="true"
++            android:exported="true"
++            android:permission="android.permission.INSTALL_PACKAGES"
++            android:windowSoftInputMode="stateAlwaysHidden">
++            <intent-filter>
++                <action android:name="org.foxirom.setupwizard.COMPONENTS" />
++                <category android:name="android.intent.category.DEFAULT" />
++            </intent-filter>
++            <intent-filter>
++                <action android:name="com.android.settings.action.IA_SETTINGS" />
++            </intent-filter>
++            <meta-data
++                android:name="com.android.settings.category"
++                android:value="com.android.settings.category.ia.apps" />
++            <meta-data
++                android:name="com.android.settings.title"
++                android:resource="@string/foxirom_components" />
++            <meta-data
++                android:name="com.android.settings.summary"
++                android:resource="@string/foxirom_components_summary" />
++            <meta-data
++                android:name="com.android.settings.icon"
++                android:resource="@drawable/foxirom_ic_components" />
++            <meta-data
++                android:name="com.android.settings.profile"
++                android:value="primary_profile_only" />
++        </activity>
++
+         <receiver
+             android:name=".receiver.PartnerReceiver"
+             android:exported="true">
+diff --git a/app/src/main/java/org/foxirom/setupwizard/AppSource.kt b/app/src/main/java/org/foxirom/setupwizard/AppSource.kt
+new file mode 100644
+index 0000000..57293b7
+--- /dev/null
++++ b/app/src/main/java/org/foxirom/setupwizard/AppSource.kt
+@@ -0,0 +1,81 @@
++/*
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++package org.foxirom.setupwizard
++
++import android.content.Context
++import android.graphics.Bitmap
++import android.net.Uri
++import android.os.Bundle
++import android.os.ParcelFileDescriptor
++import android.os.RemoteException
++import java.io.IOException
++import java.io.InputStream
++
++/**
++ * An app which can be downloaded.
++ *
++ * @property source its number in [Component.sources]
++ * @property sizes of its files, -1 if unknown. The first one is the base APK.
++ */
++class RemoteApp(val source: Int, val id: String, val version: String, val sizes: List<Long>) {
++    val size: Long
++        get() = if (sizes.any { it < 0 }) -1 else sizes.sum()
++}
++
++/**
++ * The app FoxiAppSource, which finds and downloads apps. It is separate from the wizard, so that a mistake in
++ * its network code can't do much. Don't trust the files: always check their signature.
++ */
++class AppSource(private val context: Context) {
++
++    fun exists(): Boolean = context.packageManager.resolveContentProvider(AUTHORITY, 0) != null
++
++    fun find(component: Component, source: Int): RemoteApp {
++        val name = component.sources[source]
++        val result =
++            withClient { it.call("find", component.packageName, Bundle().apply { putString("source", name) }) }
++                ?: throw IOException("No answer from $AUTHORITY")
++        result.getString("error")?.let { throw IOException(it) }
++        val sizes = result.getLongArray("sizes")?.toList().orEmpty()
++        val id = result.getString("id")
++        if (id == null || sizes.isEmpty()) throw IOException("$name has no files for ${component.packageName}")
++        return RemoteApp(source, id, result.getString("version").orEmpty(), sizes)
++    }
++
++    /** It keeps them for some days, so this doesn't always need the internet. */
++    fun loadIcon(component: Component, source: Int): Bitmap {
++        val name = component.sources[source]
++        val result =
++            withClient { it.call("icon", component.packageName, Bundle().apply { putString("source", name) }) }
++                ?: throw IOException("No answer from $AUTHORITY")
++        result.getString("error")?.let { throw IOException(it) }
++        return result.getParcelable("icon", Bitmap::class.java) ?: throw IOException("$name has no icon")
++    }
++
++    /** The end of the stream throws an exception if the download failed. */
++    fun <T> open(app: RemoteApp, file: Int, use: (InputStream) -> T): T =
++        // The client is needed until the end: Android doesn't stop the other app then
++        withClient { client ->
++            val uri = Uri.parse("content://$AUTHORITY/${app.id}/$file")
++            val descriptor = client.openFile(uri, "r") ?: throw IOException("Can't open $uri")
++            ParcelFileDescriptor.AutoCloseInputStream(descriptor).use(use)
++        }
++
++    private fun <T> withClient(use: (android.content.ContentProviderClient) -> T): T {
++        val client =
++            // "Unstable": if the other app crashes, the wizard doesn't have to end too
++            context.contentResolver.acquireUnstableContentProviderClient(AUTHORITY)
++                ?: throw IOException("$AUTHORITY is missing")
++        try {
++            return client.use(use)
++        } catch (e: RemoteException) {
++            throw IOException("$AUTHORITY crashed", e)
++        }
++    }
++
++    companion object {
++        private const val AUTHORITY = "org.foxirom.appsource"
++    }
++}
+diff --git a/app/src/main/java/org/foxirom/setupwizard/Components.kt b/app/src/main/java/org/foxirom/setupwizard/Components.kt
+new file mode 100644
+index 0000000..ea173b4
+--- /dev/null
++++ b/app/src/main/java/org/foxirom/setupwizard/Components.kt
+@@ -0,0 +1,507 @@
++/*
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++package org.foxirom.setupwizard
++
++import android.app.PendingIntent
++import android.content.BroadcastReceiver
++import android.content.Context
++import android.content.Intent
++import android.content.IntentFilter
++import android.content.IntentSender
++import android.content.pm.ApplicationInfo
++import android.content.pm.PackageInfo
++import android.content.pm.PackageInstaller
++import android.content.pm.PackageManager
++import android.content.pm.parsing.ApkLiteParseUtils
++import android.content.pm.parsing.result.ParseTypeImpl
++import android.graphics.Bitmap
++import android.graphics.BitmapFactory
++import android.graphics.drawable.AdaptiveIconDrawable
++import android.graphics.drawable.BitmapDrawable
++import android.graphics.drawable.Drawable
++import android.graphics.drawable.InsetDrawable
++import android.net.Uri
++import android.util.Base64
++import android.util.Log
++import android.util.Xml
++import com.android.internal.pm.pkg.parsing.ParsingPackageUtils.PARSE_COLLECT_CERTIFICATES
++import java.io.File
++import java.io.IOException
++import java.io.InputStream
++import java.io.OutputStream
++import java.security.MessageDigest
++import java.util.concurrent.CompletableFuture
++import java.util.concurrent.TimeUnit
++import java.util.concurrent.TimeoutException
++import java.util.concurrent.atomic.AtomicInteger
++import org.foxirom.apkbundle.ApkBundle
++import org.foxirom.apkbundle.SessionOutput
++import org.lineageos.setupwizard.R
++import org.xmlpull.v1.XmlPullParser
++
++/**
++ * An app which the user can install or uninstall. One of these:
++ * - a system app, which only has to be turned on for the user
++ * - an [apk] in the ROM
++ * - an app from the internet, with [sources]
++ *
++ * @property signature SHA-256 of its certificate, not for system apps. With the package name it is the identity
++ *   of the app: microG and Google's Play services have the same package name.
++ * @property sources where to download it, in this order
++ * @property replaces the name of the installed app with the same package name from someone else, which has to go first
++ * @property update the version of [apk] if it is newer than the installed one
++ */
++class Component(
++    val packageName: String,
++    val signature: String?,
++    val label: CharSequence,
++    val icon: Drawable,
++    val summary: Int?,
++    val apk: File? = null,
++    val sources: List<String> = emptyList(),
++    val isInstalled: Boolean,
++    val replaces: CharSequence? = null,
++    val update: String? = null,
++) {
++    val id = "$packageName/$signature"
++
++    val isRemote
++        get() = sources.isNotEmpty()
++
++    /** [icon] is only a placeholder, [Components.loadIcon] gets the real one. */
++    val canLoadIcon
++        get() = isRemote && !isInstalled
++}
++
++/** Thrown if the user doesn't want to wait anymore. */
++class CancelledException : Exception()
++
++/**
++ * Finds, installs and uninstalls the optional apps of the ROM, for the current user. Everything here is slow and
++ * not for the main thread, except [exist].
++ */
++class Components(private val context: Context) {
++
++    private val packageManager = context.packageManager
++    private val installer = packageManager.packageInstaller
++    private val appSource = AppSource(context)
++
++    fun exist(): Boolean = getApks().isNotEmpty() || readList(LIST).isNotEmpty() || appSource.exists()
++
++    fun load(): List<Component> {
++        val bundled = getApks().mapNotNull(::loadApk)
++        val known = bundled.map { it.id }.toSet()
++        return bundled + getSystemApps().map(::loadSystemApp) + loadRemoteApps().filter { it.id !in known }
++    }
++
++    /** From the first source which has one. */
++    fun loadIcon(component: Component): Drawable {
++        var error: IOException? = null
++        for (source in component.sources.indices) {
++            try {
++                return shapeIcon(appSource.loadIcon(component, source))
++            } catch (e: IOException) {
++                error = e
++            }
++        }
++        throw error ?: IOException("No source")
++    }
++
++    /** The PNG of our list, for apps where the ROM may contain it. */
++    private fun decodeIcon(base64: String): Drawable? =
++        try {
++            val png = Base64.decode(base64, Base64.DEFAULT)
++            BitmapFactory.decodeByteArray(png, 0, png.size)?.let(::shapeIcon)
++        } catch (e: IllegalArgumentException) {
++            Log.e(TAG, "This icon is not base64: ${base64.take(40)}", e)
++            null
++        }
++
++    /** Square ones get the shape which icons have on this device. */
++    private fun shapeIcon(bitmap: Bitmap): Drawable {
++        val icon = BitmapDrawable(context.resources, bitmap)
++        // It has a shape of its own
++        if (bitmap.hasAlpha()) return icon
++        // Adaptive icons are cut on all sides, this leaves the space for it
++        val inset = AdaptiveIconDrawable.getExtraInsetFraction()
++        return AdaptiveIconDrawable(InsetDrawable(icon, inset / (1 + 2 * inset)), null)
++    }
++
++    /** Asks the sources of an app from the internet, starting with the number [from]. */
++    fun find(component: Component, from: Int = 0): RemoteApp {
++        for (source in from until component.sources.size) {
++            try {
++                return appSource.find(component, source)
++            } catch (e: IOException) {
++                Log.e(TAG, "Can't find ${component.packageName} on ${component.sources[source]}", e)
++                if (source == component.sources.lastIndex) throw e
++            }
++        }
++        throw IOException("No source has ${component.packageName}")
++    }
++
++    /**
++     * Also uninstalls the app which it [Component.replaces], but only when everything else is ready.
++     *
++     * @param remote the result of [find], for an app from the internet
++     * @param onProgress called with the downloaded and the total bytes, can throw a [CancelledException]
++     */
++    fun install(component: Component, remote: RemoteApp?, onProgress: (Long, Long) -> Unit) {
++        if (component.isRemote) {
++            installRemote(component, remote ?: find(component), onProgress)
++        } else if (component.apk != null) {
++            installSession(component, component.apk.length()) { session, copies -> session.write(component.apk, copies) }
++        } else {
++            await { installer.installExistingPackage(component.packageName, PackageManager.INSTALL_REASON_USER, it) }
++        }
++    }
++
++    /**
++     * Installs the APK or [ApkBundle] which the user chose, for an app from the internet which can't be downloaded.
++     * Only if it is really this app. Like [install], it also uninstalls the app which it [Component.replaces].
++     */
++    fun installFile(component: Component, uri: Uri) {
++        val apk = File(context.cacheDir, "chosen.apk")
++        try {
++            val input = context.contentResolver.openInputStream(uri) ?: throw IOException("Can't open $uri")
++            input.writeTo(apk)
++            val bundle = ApkBundle.open(apk)
++            if (bundle != null) {
++                bundle.use { installBundle(component, it) }
++                return
++            }
++            checkSignature(component, apk)
++            installSession(component, apk.length()) { session, copies -> session.write(apk, copies) }
++        } catch (e: ApkBundle.UnsupportedException) {
++            val message =
++                when (e.problem) {
++                    ApkBundle.Problem.IS_APP_BUNDLE -> context.getString(R.string.foxirom_component_file_aab)
++                    ApkBundle.Problem.WRONG_PROCESSOR -> context.getString(R.string.foxirom_component_file_processor)
++                    ApkBundle.Problem.NO_BASE_APK -> throw e
++                }
++            throw IOException(message, e)
++        } finally {
++            apk.delete()
++        }
++    }
++
++    private fun installBundle(component: Component, bundle: ApkBundle) {
++        val base = File(context.cacheDir, "chosen-base.apk")
++        try {
++            bundle.openBaseApk().writeTo(base)
++            checkSignature(component, base)
++        } finally {
++            base.delete()
++        }
++        // Android only installs the others if they have the same signature
++        installSession(component, bundle.size) { session, copies -> bundle.writeTo(session, copies) }
++        if (bundle.hasExpansionFiles) bundle.installExpansionFiles(context, component.packageName)
++    }
++
++    private fun InputStream.writeTo(file: File) = use { file.outputStream().use { output -> it.copyTo(output, BUFFER_SIZE) } }
++
++    /** Also deletes the data of the app. A system app stays in the image, so it can be installed again. */
++    fun uninstall(component: Component) {
++        val isSystemApp = component.apk == null && !component.isRemote
++        await { installer.uninstall(component.packageName, if (isSystemApp) PackageManager.DELETE_SYSTEM_APP else 0, it) }
++    }
++
++    private fun installRemote(component: Component, first: RemoteApp, onProgress: (Long, Long) -> Unit) {
++        var remote = first
++        while (true) {
++            try {
++                installSession(component, remote.size) { session, copies ->
++                    download(component, remote, session, copies, onProgress)
++                }
++                return
++            } catch (e: IOException) {
++                Log.e(TAG, "Can't use ${component.packageName} from ${component.sources[remote.source]}", e)
++                if (remote.source == component.sources.lastIndex) throw e
++                remote = find(component, remote.source + 1)
++            }
++        }
++    }
++
++    private fun download(
++        component: Component,
++        remote: RemoteApp,
++        session: PackageInstaller.Session,
++        copies: File?,
++        onProgress: (Long, Long) -> Unit,
++    ) {
++        val base = File(context.cacheDir, "download.apk")
++        try {
++            var done = 0L
++            fun copy(input: InputStream, output: OutputStream) {
++                val buffer = ByteArray(BUFFER_SIZE)
++                while (true) {
++                    onProgress(done, remote.size)
++                    val count = input.read(buffer)
++                    if (count < 0) break
++                    output.write(buffer, 0, count)
++                    done += count
++                }
++            }
++            // The signature has to be right before anything else happens, for example before we uninstall microG
++            appSource.open(remote, 0) { input -> base.outputStream().use { copy(input, it) } }
++            checkSignature(component, base)
++            session.write(base, copies)
++            // Android only installs them if they have the same signature as the base APK
++            for (i in 1..remote.sizes.lastIndex) {
++                appSource.open(remote, i) { input ->
++                    SessionOutput(session, "$i.apk", remote.sizes[i], copies).use { copy(input, it) }
++                }
++            }
++        } finally {
++            base.delete()
++        }
++    }
++
++    /**
++     * Checks that these APKs are all for one app and have the same signature. Android does that too, but only when we
++     * commit the session, and then the app which this one replaces is gone already.
++     */
++    private fun checkTogether(component: Component, folder: File) {
++        val input = ParseTypeImpl.forDefaultParsing()
++        val apks =
++            folder.listFiles().orEmpty().map { file ->
++                val result = ApkLiteParseUtils.parseApkLite(input.reset(), file, PARSE_COLLECT_CERTIFICATES)
++                if (result.isError) throw IOException("${file.name} is broken: ${result.errorMessage}", result.exception)
++                result.result
++            }
++        val base = apks.singleOrNull { it.splitName == null } ?: throw IOException("There has to be one base APK")
++        for (apk in apks) {
++            if (
++                apk.packageName != base.packageName ||
++                    apk.longVersionCode != base.longVersionCode ||
++                    !apk.signingDetails.signaturesMatchExactly(base.signingDetails)
++            ) {
++                throw IOException("${apk.splitName} doesn't belong to this app")
++            }
++        }
++        checkSignature(component, File(base.path))
++    }
++
++    /** Only accepts the right package with the key in our list. Newer keys are fine if that one approved them. */
++    private fun checkSignature(component: Component, apk: File) {
++        val info =
++            packageManager.getPackageArchiveInfo(apk.path, PackageManager.GET_SIGNING_CERTIFICATES)
++                ?: throw IOException("This is not an app")
++        if (info.packageName != component.packageName) {
++            throw IOException("Got ${info.packageName} instead of ${component.packageName}")
++        }
++        val signing = info.signingInfo ?: throw IOException("${component.packageName} is not signed")
++        val keys =
++            if (signing.hasMultipleSigners()) emptyList()
++            else signing.signingCertificateHistory.orEmpty().map { sha256(it.toByteArray()) }
++        if (component.signature !in keys) {
++            throw IOException("${component.packageName} has the wrong signature: $keys")
++        }
++    }
++
++    /** @param write has to write all APKs with a [SessionOutput] and the folder which it gets */
++    private fun installSession(component: Component, size: Long, write: (PackageInstaller.Session, File?) -> Unit) {
++        val params =
++            PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
++                setAppPackageName(component.packageName)
++                setInstallReason(PackageManager.INSTALL_REASON_USER)
++                if (size > 0) setSize(size)
++            }
++        // Needs the space again, so only if there is something to lose
++        val copies = if (component.replaces != null) File(context.cacheDir, "check") else null
++        val id = installer.createSession(params)
++        try {
++            if (copies != null) {
++                copies.deleteRecursively()
++                if (!copies.mkdirs()) throw IOException("Can't create $copies")
++            }
++            installer.openSession(id).use { session ->
++                write(session, copies)
++                if (copies != null) {
++                    checkTogether(component, copies)
++                    copies.deleteRecursively()
++                    await { installer.uninstall(component.packageName, 0, it) }
++                }
++                await(session::commit)
++            }
++        } catch (e: Exception) {
++            try {
++                installer.abandonSession(id)
++            } catch (_: SecurityException) {
++                // It is over already
++            }
++            throw e
++        } finally {
++            copies?.deleteRecursively()
++        }
++    }
++
++    private fun PackageInstaller.Session.write(apk: File, copies: File?) {
++        SessionOutput(this, "0.apk", apk.length(), copies).use { output ->
++            apk.inputStream().use { it.copyTo(output, BUFFER_SIZE) }
++        }
++    }
++
++    /** Waits for the result which the system sends to the [IntentSender]. */
++    private fun await(start: (IntentSender) -> Unit) {
++        val result = CompletableFuture<Intent>()
++        val receiver =
++            object : BroadcastReceiver() {
++                override fun onReceive(context: Context, intent: Intent) {
++                    result.complete(intent)
++                }
++            }
++        val action = "${context.packageName}.COMPONENT_RESULT.${nextResult.incrementAndGet()}"
++        context.registerReceiver(receiver, IntentFilter(action), Context.RECEIVER_NOT_EXPORTED)
++        try {
++            // Mutable, because the system adds the result
++            val flags = PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_MUTABLE
++            val intent = Intent(action).setPackage(context.packageName)
++            start(PendingIntent.getBroadcast(context, 0, intent, flags).intentSender)
++            val answer = result.get(10, TimeUnit.MINUTES)
++            val status = answer.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
++            if (status != PackageInstaller.STATUS_SUCCESS) {
++                val message = answer.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
++                throw IllegalStateException(message ?: "Status $status")
++            }
++        } catch (e: TimeoutException) {
++            throw IllegalStateException("The system didn't answer", e)
++        } finally {
++            context.unregisterReceiver(receiver)
++        }
++    }
++
++    private fun getApks(): List<File> =
++        APKS.map { File(APK_FOLDER, "$it.apk") }.filter { it.exists() }
++
++    private fun loadApk(apk: File): Component? {
++        val ours =
++            packageManager.getPackageArchiveInfo(
++                apk.path,
++                PackageManager.GET_SIGNING_CERTIFICATES,
++            ) ?: return null
++        val app = ours.applicationInfo ?: return null
++        val signature = ours.signingInfo?.apkContentsSigners?.firstOrNull()?.toByteArray()?.let(::sha256) ?: return null
++        app.sourceDir = apk.path
++        app.publicSourceDir = apk.path
++        val installed = getInstalled(ours.packageName)
++        val isInstalled = installed != null && hasKey(ours.packageName, signature)
++        val isOutdated = isInstalled && installed!!.longVersionCode < ours.longVersionCode
++        return Component(
++            packageName = ours.packageName,
++            signature = signature,
++            label = app.loadLabel(packageManager),
++            icon = app.loadIcon(packageManager),
++            summary = SUMMARIES[ours.packageName],
++            apk = apk,
++            isInstalled = isInstalled,
++            replaces = if (isInstalled) null else installed?.label,
++            update = if (isOutdated) ours.versionName else null,
++        )
++    }
++
++    /** Only what is in our list, nothing here asks the internet. */
++    private fun loadRemoteApps(): List<Component> {
++        if (!appSource.exists()) return emptyList()
++        return readList(REMOTE_LIST).map { app ->
++            val packageName = app.getValue("package")
++            val signature = app.getValue("signature")
++            val installed = getInstalled(packageName)
++            val isInstalled = installed != null && hasKey(packageName, signature)
++            Component(
++                packageName = packageName,
++                signature = signature,
++                label = app.getValue("name"),
++                icon =
++                    if (isInstalled) installed!!.applicationInfo!!.loadIcon(packageManager)
++                    else app["icon"]?.let(::decodeIcon) ?: context.getDrawable(R.drawable.foxirom_ic_download)!!,
++                summary = null,
++                sources = app.getValue("source").split("_then_"),
++                isInstalled = isInstalled,
++                replaces = if (isInstalled) null else installed?.label,
++            )
++        }
++    }
++
++    private val PackageInfo.label: CharSequence
++        get() = applicationInfo?.loadLabel(packageManager) ?: packageName
++
++    /**
++     * Has the installed app this key, now or before the developer changed it? [PackageInfo] shows Google's
++     * signature for microG too, this method checks the real one.
++     */
++    private fun hasKey(packageName: String, signature: String): Boolean =
++        packageManager.hasSigningCertificate(packageName, signature.hexToByteArray(), PackageManager.CERT_INPUT_SHA256)
++
++    private fun sha256(data: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(data).toHexString()
++
++    private fun getInstalled(packageName: String): PackageInfo? =
++        try {
++            packageManager.getPackageInfo(packageName, 0)
++        } catch (_: PackageManager.NameNotFoundException) {
++            null
++        }
++
++    /** The system apps in our list which this device has, also the ones which aren't installed. */
++    private fun getSystemApps(): List<ApplicationInfo> =
++        readList(LIST).mapNotNull {
++            try {
++                packageManager.getApplicationInfo(it.getValue("package"), PackageManager.MATCH_ANY_USER).takeIf { app ->
++                    app.isSystemApp
++                }
++            } catch (_: PackageManager.NameNotFoundException) {
++                null
++            }
++        }
++
++    private fun loadSystemApp(app: ApplicationInfo) =
++        Component(
++            packageName = app.packageName,
++            signature = null,
++            label = app.loadLabel(packageManager),
++            icon = app.loadIcon(packageManager),
++            summary = SUMMARIES[app.packageName],
++            isInstalled = (app.flags and ApplicationInfo.FLAG_INSTALLED) != 0,
++        )
++
++    /** The attributes of all elements which have a package. */
++    private fun readList(file: File): List<Map<String, String>> {
++        if (!file.exists()) {
++            return emptyList()
++        }
++        return file.inputStream().use { input ->
++            val parser = Xml.newPullParser().apply { setInput(input, null) }
++            buildList {
++                while (parser.next() != XmlPullParser.END_DOCUMENT) {
++                    if (parser.eventType == XmlPullParser.START_TAG && parser.getAttributeValue(null, "package") != null) {
++                        add((0 until parser.attributeCount).associate { parser.getAttributeName(it) to parser.getAttributeValue(it) })
++                    }
++                }
++            }
++        }
++    }
++
++    companion object {
++        private const val TAG = "FoxiComponents"
++
++        /** System apps. The system reads the same file, to know which apps a new user gets. */
++        private val LIST = File("/product/etc/sysconfig/foxirom-components.xml")
++        private val REMOTE_LIST = File("/product/etc/private/foxirom-apps.xml")
++        private val APK_FOLDER = File("/product/etc/microg")
++        private const val BUFFER_SIZE = 1024 * 1024
++
++        private val nextResult = AtomicInteger()
++
++        /** The original APKs which the ROM can contain. */
++        private val APKS = listOf("com.google.android.gms", "com.android.vending")
++
++        /** For apps where the name doesn't say enough. */
++        private val SUMMARIES =
++            mapOf(
++                "com.google.android.gms" to R.string.foxirom_component_gms,
++                "com.android.vending" to R.string.foxirom_component_vending,
++            )
++    }
++}
+diff --git a/app/src/main/java/org/foxirom/setupwizard/ComponentsActivity.kt b/app/src/main/java/org/foxirom/setupwizard/ComponentsActivity.kt
+new file mode 100644
+index 0000000..f3bd7f2
+--- /dev/null
++++ b/app/src/main/java/org/foxirom/setupwizard/ComponentsActivity.kt
+@@ -0,0 +1,455 @@
++/*
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++package org.foxirom.setupwizard
++
++import android.content.ActivityNotFoundException
++import android.content.Intent
++import android.graphics.drawable.Drawable
++import android.net.ConnectivityManager
++import android.net.NetworkCapabilities
++import android.net.Uri
++import android.os.Bundle
++import android.provider.Settings
++import android.text.format.Formatter
++import android.util.Log
++import android.view.WindowManager
++import android.widget.Toast
++import androidx.activity.result.contract.ActivityResultContracts
++import com.google.android.material.dialog.MaterialAlertDialogBuilder
++import com.google.android.setupcompat.util.ResultCodes.RESULT_SKIP
++import com.google.android.setupdesign.items.Item
++import com.google.android.setupdesign.items.ItemGroup
++import com.google.android.setupdesign.items.SectionItem
++import com.google.android.setupdesign.items.SwitchItem
++import java.io.IOException
++import java.util.concurrent.Executors
++import java.util.concurrent.atomic.AtomicBoolean
++import org.foxirom.apkbundle.ApkBundle
++import org.lineageos.setupwizard.EXTRA_ENABLE_NEXT_ON_CONNECT
++import org.lineageos.setupwizard.EXTRA_WIZARD_BUNDLE
++import org.lineageos.setupwizard.R
++import org.lineageos.setupwizard.base.BaseSetupWizardActivity
++
++/** Lets the user choose the optional apps, in the setup wizard and later in the settings. */
++class ComponentsActivity : BaseSetupWizardActivity() {
++
++    private val components by lazy { Components(applicationContext) }
++    private val connectivity by lazy { getSystemService(ConnectivityManager::class.java) }
++    private val rows = mutableMapOf<String, Row>()
++    private val isCancelled = AtomicBoolean()
++    private var isBusy = false
++    private var hasAskedForInternet = false
++    /** The [Component.id] of the app for which the user chooses a file. */
++    private var fileFor: String? = null
++    private val fileChooser = registerForActivityResult(ActivityResultContracts.OpenDocument(), ::onFileChosen)
++    private val preferences by lazy { getSharedPreferences("components", MODE_PRIVATE) }
++    private val apps = ItemGroup()
++    private val iconSwitch = SwitchItem()
++    /** The downloaded ones, by [Component.id]. */
++    private val icons = mutableMapOf<String, Drawable>()
++
++    /** The servers learn something about the user, so this needs a yes. It can be changed at any time. */
++    private var canLoadIcons
++        get() = preferences.getBoolean(KEY_ICONS, false)
++        set(value) = preferences.edit().putBoolean(KEY_ICONS, value).apply()
++
++    private val isInWizard
++        get() = intent.hasExtra(EXTRA_WIZARD_BUNDLE)
++
++    override fun onCreate(savedInstanceState: Bundle?) {
++        super.onCreate(savedInstanceState)
++        hasAskedForInternet = savedInstanceState != null
++        fileFor = savedInstanceState?.getString(KEY_FILE_FOR)
++        iconSwitch.apply {
++            setLayoutResource(R.layout.setup_items_switch)
++            icon = getDrawable(R.drawable.ic_eye)
++            title = getText(R.string.foxirom_component_icons)
++            summary = getText(R.string.foxirom_component_icons_summary)
++            isChecked = canLoadIcons
++            isVisible = false
++            setOnCheckedChangeListener { _, isChecked ->
++                canLoadIcons = isChecked
++                if (isChecked && !isOnline()) askForInternet()
++                icons.clear()
++                load()
++            }
++        }
++        val privacy =
++            SectionItem().apply {
++                setHeaderTitle(getText(R.string.foxirom_privacy))
++                addChild(iconSwitch)
++            }
++        (itemAdapter.rootItemHierarchy as ItemGroup).apply {
++            addChild(apps)
++            addChild(privacy)
++        }
++        setDescriptionText(getText(R.string.foxirom_components_description))
++        itemAdapter.setOnItemSelectedListener { item ->
++            if (item is SwitchItem) {
++                item.isChecked = !item.isChecked
++            } else {
++                rows.values.find { it.action === item }?.onAction?.invoke()
++            }
++        }
++        if (!isInWizard) {
++            setNextText(R.string.done)
++        } else if (!components.exist()) {
++            finishAction(RESULT_SKIP)
++        }
++    }
++
++    override fun onSaveInstanceState(outState: Bundle) {
++        super.onSaveInstanceState(outState)
++        outState.putString(KEY_FILE_FOR, fileFor)
++    }
++
++    override fun onResume() {
++        super.onResume()
++        if (!isBusy) {
++            load()
++        }
++    }
++
++    override fun onDestroy() {
++        if (isFinishing) {
++            isCancelled.set(true)
++        }
++        super.onDestroy()
++    }
++
++    override fun onNextPressed() {
++        if (isInWizard) {
++            super.onNextPressed()
++        } else {
++            finish()
++        }
++    }
++
++    override val layoutResId = R.layout.foxirom_components
++
++    override val titleResId = R.string.foxirom_components
++
++    override val iconResId = R.drawable.foxirom_ic_components
++
++    private fun load() {
++        work {
++            val loaded = components.load()
++            onUiThread {
++                setBusy(false)
++                loaded.forEach { rows.getOrPut(it.id, ::Row).show(it) }
++                iconSwitch.isVisible = loaded.any { it.canLoadIcon }
++                iconSwitch.isEnabled = true
++                loadIcons(loaded)
++                if (isInWizard && !hasAskedForInternet && !isOnline() && loaded.any { it.isRemote }) {
++                    askForInternet()
++                }
++            }
++        }
++    }
++
++    /** One after the other, while the user can already use the page. */
++    private fun loadIcons(components: List<Component>) {
++        if (!canLoadIcons || !isOnline()) return
++        val missing = components.filter { it.canLoadIcon && it.id !in icons }
++        ICON_EXECUTOR.execute {
++            for (component in missing) {
++                if (isDestroyed || !canLoadIcons) return@execute
++                try {
++                    val icon = this.components.loadIcon(component)
++                    onUiThread {
++                        if (canLoadIcons) {
++                            icons[component.id] = icon
++                            rows[component.id]?.showIcon(icon)
++                        }
++                    }
++                } catch (e: Exception) {
++                    // The row keeps its placeholder
++                    Log.w(TAG, "No icon for ${component.label}: $e")
++                }
++            }
++        }
++    }
++
++    /** Runs [action] in the background, one after the other. It has to end with [load] or [setBusy]. */
++    private fun work(action: () -> Unit) {
++        setBusy(true)
++        isCancelled.set(false)
++        EXECUTOR.execute {
++            try {
++                action()
++            } catch (_: CancelledException) {
++                onUiThread { load() }
++            } catch (e: Exception) {
++                Log.e(TAG, "That didn't work", e)
++                onUiThread {
++                    showError(e.message ?: e.toString())
++                    load()
++                }
++            }
++        }
++    }
++
++    private fun onUiThread(action: () -> Unit) = runOnUiThread {
++        if (!isFinishing && !isDestroyed) {
++            action()
++        }
++    }
++
++    private fun turnOn(component: Component) {
++        if (component.isRemote && !isOnline()) {
++            load()
++            askForInternet()
++        } else if (component.isRemote) {
++            download(component) {
++                val remote = components.find(component)
++                onUiThread { confirmInstall(component, remote) }
++            }
++        } else if (component.replaces != null) {
++            confirmInstall(component, null)
++        } else {
++            install(component, null)
++        }
++    }
++
++    /** Like [work], but if the servers don't have the app or something is wrong with it, a file can help. */
++    private fun download(component: Component, action: () -> Unit) = work {
++        try {
++            action()
++        } catch (e: IOException) {
++            if (!component.isRemote) throw e
++            Log.e(TAG, "Can't download ${component.label}", e)
++            onUiThread { offerFile(component, e.message ?: e.toString()) }
++        }
++    }
++
++    private fun install(component: Component, remote: RemoteApp?) = download(component) {
++        var shown = -1L
++        components.install(component, remote) { done, total ->
++            if (isCancelled.get()) throw CancelledException()
++            // Without a size: each MB
++            val progress = if (total > 0) done * 100 / total else done / 1_000_000
++            if (progress != shown) {
++                shown = progress
++                val text = if (total > 0) "$progress %" else Formatter.formatShortFileSize(this, done)
++                onUiThread { rows[component.id]?.showProgress(text) }
++            }
++        }
++        onUiThread { load() }
++    }
++
++    private fun offerFile(component: Component, error: String) {
++        val message =
++            listOfNotNull(
++                error,
++                getString(R.string.foxirom_component_file_message),
++                component.replaces?.let { getString(R.string.foxirom_component_replaces, it) },
++            )
++        MaterialAlertDialogBuilder(this)
++            .setTitle(getString(R.string.foxirom_component_file_title, component.label))
++            .setMessage(message.joinToString("\n\n"))
++            .setPositiveButton(R.string.foxirom_component_file_choose) { _, _ -> chooseFile(component) }
++            .setNegativeButton(R.string.cancel) { _, _ -> load() }
++            .setOnCancelListener { load() }
++            .show()
++    }
++
++    private fun chooseFile(component: Component) {
++        fileFor = component.id
++        try {
++            fileChooser.launch(arrayOf(APK_TYPE, *ApkBundle.MIME_TYPES))
++        } catch (e: ActivityNotFoundException) {
++            Log.e(TAG, "Can't choose a file", e)
++            showError(e.message ?: e.toString())
++            load()
++        }
++    }
++
++    private fun onFileChosen(uri: Uri?) {
++        val id = fileFor
++        fileFor = null
++        if (uri == null || id == null) {
++            load()
++            return
++        }
++        work {
++            components.load().find { it.id == id }?.let { components.installFile(it, uri) }
++            onUiThread { load() }
++        }
++    }
++
++    private fun uninstall(component: Component) = work {
++        components.uninstall(component)
++        onUiThread { load() }
++    }
++
++    /** Says what will be downloaded, and what will be lost. */
++    private fun confirmInstall(component: Component, remote: RemoteApp?) {
++        val message = buildList {
++            if (remote != null) {
++                val source = component.sources[remote.source].let { SOURCE_NAMES[it] ?: it }
++                add(
++                    if (remote.size < 0) getString(R.string.foxirom_component_download, source)
++                    else getString(R.string.foxirom_component_download_size, source, Formatter.formatShortFileSize(this@ComponentsActivity, remote.size))
++                )
++                if (connectivity.isActiveNetworkMetered) {
++                    add(getString(R.string.foxirom_component_metered))
++                }
++            }
++            if (component.replaces != null) {
++                add(getString(R.string.foxirom_component_replaces, component.replaces))
++            }
++        }
++        MaterialAlertDialogBuilder(this)
++            .setTitle(getString(R.string.foxirom_component_install_title, component.label))
++            .setMessage(message.joinToString("\n\n"))
++            .setPositiveButton(R.string.foxirom_component_install) { _, _ -> install(component, remote) }
++            .setNegativeButton(R.string.cancel) { _, _ -> load() }
++            .setOnCancelListener { load() }
++            .show()
++    }
++
++    private fun confirmUninstall(component: Component) {
++        MaterialAlertDialogBuilder(this)
++            .setTitle(getString(R.string.foxirom_component_uninstall_title, component.label))
++            .setMessage(R.string.foxirom_component_uninstall_message)
++            .setPositiveButton(R.string.foxirom_component_uninstall) { _, _ -> uninstall(component) }
++            .setNegativeButton(R.string.cancel) { _, _ -> load() }
++            .setOnCancelListener { load() }
++            .show()
++    }
++
++    private fun isOnline(): Boolean =
++        connectivity.getNetworkCapabilities(connectivity.activeNetwork)
++            ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
++
++    private fun askForInternet() {
++        hasAskedForInternet = true
++        MaterialAlertDialogBuilder(this)
++            .setTitle(R.string.foxirom_component_offline_title)
++            .setMessage(R.string.foxirom_component_offline_message)
++            .setPositiveButton(R.string.foxirom_component_connect) { _, _ -> openInternetSettings() }
++            .setNegativeButton(R.string.cancel, null)
++            .show()
++    }
++
++    private fun openInternetSettings() {
++        // The page of the wizard, or the small one over the settings. onResume looks again afterwards.
++        val intent =
++            if (isInWizard) Intent(ACTION_SETUP_NETWORK).putExtra(EXTRA_ENABLE_NEXT_ON_CONNECT, true)
++            else Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY)
++        try {
++            startActivity(intent)
++        } catch (e: ActivityNotFoundException) {
++            Log.e(TAG, "Can't open the internet settings", e)
++            showError(e.message ?: e.toString())
++        }
++    }
++
++    private fun showError(message: String) {
++        Toast.makeText(
++                this,
++                getString(R.string.foxirom_component_failed, message),
++                Toast.LENGTH_LONG,
++            )
++            .show()
++    }
++
++    private fun setBusy(busy: Boolean) {
++        isBusy = busy
++        glifLayout.isProgressBarShown = busy
++        setNextAllowed(!busy)
++        if (busy) {
++            // Downloads can take a while
++            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
++            iconSwitch.isEnabled = false
++            rows.values.forEach { it.disable() }
++        } else {
++            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
++        }
++    }
++
++    /** The switch of an app, and below it an entry to update it if there is a newer version, or to cancel a download. */
++    private inner class Row {
++        private val switch = SwitchItem()
++        val action = Item()
++        var onAction: (() -> Unit)? = null
++
++        init {
++            switch.setLayoutResource(R.layout.setup_items_switch)
++            action.isVisible = false
++            apps.addChild(switch)
++            apps.addChild(action)
++        }
++
++        fun show(component: Component) {
++            switch.title = component.label
++            showIcon(icons[component.id].takeIf { component.canLoadIcon } ?: component.icon)
++            switch.summary =
++                if (component.isRemote && !component.isInstalled) {
++                    getText(
++                        if (isOnline()) R.string.foxirom_component_online
++                        else R.string.foxirom_component_offline
++                    )
++                } else {
++                    component.summary?.let(::getText)
++                }
++            switch.isEnabled = true
++            setChecked(component.isInstalled)
++            switch.setOnCheckedChangeListener { _, isChecked ->
++                if (isChecked) turnOn(component) else confirmUninstall(component)
++            }
++            action.title = getString(R.string.foxirom_component_update, component.label)
++            action.summary = component.update
++            action.isEnabled = true
++            action.isVisible = component.update != null
++            onAction = { install(component, null) }
++        }
++
++        fun showIcon(icon: Drawable) {
++            switch.icon = icon
++        }
++
++        fun showProgress(text: String) {
++            switch.summary = getString(R.string.foxirom_component_downloading, text)
++            if (!action.isVisible) {
++                action.title = getText(R.string.cancel)
++                action.summary = null
++                action.isEnabled = true
++                action.isVisible = true
++                onAction = {
++                    isCancelled.set(true)
++                    action.isEnabled = false
++                }
++            }
++        }
++
++        fun disable() {
++            switch.isEnabled = false
++            action.isEnabled = false
++        }
++
++        /** Only changes what the switch shows. */
++        private fun setChecked(checked: Boolean) {
++            switch.setOnCheckedChangeListener(null)
++            switch.isChecked = checked
++        }
++    }
++
++    companion object {
++        private const val TAG = "ComponentsActivity"
++        private const val KEY_ICONS = "download_icons"
++        private const val KEY_FILE_FOR = "file_for"
++        private const val APK_TYPE = "application/vnd.android.package-archive"
++        private const val ACTION_SETUP_NETWORK = "android.settings.NETWORK_PROVIDER_SETUP"
++
++        /** Names aren't translated. */
++        private val SOURCE_NAMES =
++            mapOf("google" to "Google Play", "fdroid" to "F-Droid", "microg" to "microG", "cleanapk" to "CleanAPK")
++
++        /** For all instances: after a change of the display size a new one shows the page, but the work goes on. */
++        private val EXECUTOR = Executors.newSingleThreadExecutor()
++        private val ICON_EXECUTOR = Executors.newSingleThreadExecutor()
++    }
++}
+diff --git a/app/src/main/java/org/lineageos/setupwizard/SetupWizardActivity.kt b/app/src/main/java/org/lineageos/setupwizard/SetupWizardActivity.kt
+index 20d7796..c06cd94 100644
+--- a/app/src/main/java/org/lineageos/setupwizard/SetupWizardActivity.kt
++++ b/app/src/main/java/org/lineageos/setupwizard/SetupWizardActivity.kt
+@@ -25,6 +25,12 @@ class SetupWizardActivity : AppCompatActivity() {
+             finish()
+             return
+         }
++        // After an update from a ROM where the wizard had another package name
++        if (SetupWizardUtils.isSetupComplete(this) && !SetupWizardUtils.isManagedProfile(this)) {
++            SetupWizardUtils.disableHome(this)
++            finish()
++            return
++        }
+         SetupWizardUtils.enableComponent(this, WizardManager::class.java)
+         SetupWizardUtils.enableGesturalNavigation(this)
+         val scriptUri =
+diff --git a/app/src/main/java/org/lineageos/setupwizard/SetupWizardApp.kt b/app/src/main/java/org/lineageos/setupwizard/SetupWizardApp.kt
+index 95056e1..86a6642 100644
+--- a/app/src/main/java/org/lineageos/setupwizard/SetupWizardApp.kt
++++ b/app/src/main/java/org/lineageos/setupwizard/SetupWizardApp.kt
+@@ -55,7 +55,10 @@ class SetupWizardApp : Application() {
+         if (LOGV) {
+             Log.v(TAG, "onCreate()")
+         }
+-        statusBarManager = SetupWizardUtils.disableStatusBar(this)
++        // Not if only the page in the settings is opened
++        if (!SetupWizardUtils.isSetupComplete(this) || SetupWizardUtils.isManagedProfile(this)) {
++            statusBarManager = SetupWizardUtils.disableStatusBar(this)
++        }
+         handler.postDelayed(radioTimeoutRunnable, RADIO_READY_TIMEOUT.toLong())
+         if (SetupWizardUtils.hasGMS(this)) {
+             SetupWizardUtils.disableHome(this)
+diff --git a/app/src/main/java/org/lineageos/setupwizard/util/SetupWizardUtils.kt b/app/src/main/java/org/lineageos/setupwizard/util/SetupWizardUtils.kt
+index 69d99cd..52affb8 100644
+--- a/app/src/main/java/org/lineageos/setupwizard/util/SetupWizardUtils.kt
++++ b/app/src/main/java/org/lineageos/setupwizard/util/SetupWizardUtils.kt
+@@ -103,6 +103,9 @@ object SetupWizardUtils {
+     fun isManagedProfile(context: Context): Boolean =
+         context.getSystemService(UserManager::class.java).isManagedProfile()
+ 
++    fun isSetupComplete(context: Context): Boolean =
++        Settings.Secure.getInt(context.contentResolver, Settings.Secure.USER_SETUP_COMPLETE, 0) != 0
++
+     fun disableStatusBar(context: Context): StatusBarManager? {
+         val statusBarManager = context.getSystemService(StatusBarManager::class.java)
+         statusBarManager?.also {
+diff --git a/app/src/main/res/drawable/foxirom_ic_components.xml b/app/src/main/res/drawable/foxirom_ic_components.xml
+new file mode 100644
+index 0000000..24ab9fd
+--- /dev/null
++++ b/app/src/main/res/drawable/foxirom_ic_components.xml
+@@ -0,0 +1,14 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++     SPDX-License-Identifier: Apache-2.0
++-->
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:tint="?android:attr/colorControlNormal"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:fillColor="@android:color/white"
++        android:pathData="M4,4h7v7H4zM4,13h7v7H4zM13,13h7v7h-7zM15.5,4h2v2.5H20v2h-2.5V11h-2V8.5H13v-2h2.5z" />
++</vector>
+diff --git a/app/src/main/res/drawable/foxirom_ic_download.xml b/app/src/main/res/drawable/foxirom_ic_download.xml
+new file mode 100644
+index 0000000..dff8cf9
+--- /dev/null
++++ b/app/src/main/res/drawable/foxirom_ic_download.xml
+@@ -0,0 +1,14 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++     SPDX-License-Identifier: Apache-2.0
++-->
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:tint="?android:attr/colorControlNormal"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:fillColor="@android:color/white"
++        android:pathData="M10,4h4v7h4l-6,6l-6,-6h4zM5,18h14v2h-14z" />
++</vector>
+diff --git a/app/src/main/res/layout/foxirom_components.xml b/app/src/main/res/layout/foxirom_components.xml
+new file mode 100644
+index 0000000..34b0d65
+--- /dev/null
++++ b/app/src/main/res/layout/foxirom_components.xml
+@@ -0,0 +1,9 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++     SPDX-License-Identifier: Apache-2.0
++-->
++<com.google.android.setupdesign.GlifRecyclerLayout xmlns:android="http://schemas.android.com/apk/res/android"
++    android:id="@+id/setup_wizard_layout"
++    android:layout_width="match_parent"
++    android:layout_height="match_parent"
++    android:entries="@xml/foxirom_components_items" />
+diff --git a/app/src/main/res/raw/lineage_wizard_script.xml b/app/src/main/res/raw/lineage_wizard_script.xml
+index f2694fa..174f048 100644
+--- a/app/src/main/res/raw/lineage_wizard_script.xml
++++ b/app/src/main/res/raw/lineage_wizard_script.xml
+@@ -49,6 +49,12 @@
+     <WizardAction
+         id="restore"
+         wizard:uri="intent:#Intent;action=org.lineageos.setupwizard.LINEAGE_RESTORE_BACKUP;end">
++        <result wizard:action="components" />
++    </WizardAction>
++
++    <WizardAction
++        id="components"
++        wizard:uri="intent:#Intent;action=org.foxirom.setupwizard.COMPONENTS;end">
+         <result wizard:action="location_settings" />
+     </WizardAction>
+ 
+diff --git a/app/src/main/res/raw/lineage_wizard_script_user.xml b/app/src/main/res/raw/lineage_wizard_script_user.xml
+index 817706c..3e6fc68 100644
+--- a/app/src/main/res/raw/lineage_wizard_script_user.xml
++++ b/app/src/main/res/raw/lineage_wizard_script_user.xml
+@@ -19,6 +19,12 @@
+     <WizardAction
+         id="restore"
+         wizard:uri="intent:#Intent;action=org.lineageos.setupwizard.LINEAGE_RESTORE_BACKUP;end">
++        <result wizard:action="components" />
++    </WizardAction>
++
++    <WizardAction
++        id="components"
++        wizard:uri="intent:#Intent;action=org.foxirom.setupwizard.COMPONENTS;end">
+         <result wizard:action="location_settings" />
+     </WizardAction>
+ 
+diff --git a/app/src/main/res/raw/wizard_script.xml b/app/src/main/res/raw/wizard_script.xml
+index a954266..abe0c64 100644
+--- a/app/src/main/res/raw/wizard_script.xml
++++ b/app/src/main/res/raw/wizard_script.xml
+@@ -288,37 +288,37 @@
+     </WizardAction>
+     <WizardAction
+         id="oem_post_setup"
+-        wizard:uri="intent:#Intent;package=org.lineageos.setupwizard;action=org.lineageos.setupwizard.LINEAGE_RESTORE_BACKUP;end">
++        wizard:uri="intent:#Intent;package=org.foxirom.setupwizard;action=org.lineageos.setupwizard.LINEAGE_RESTORE_BACKUP;end">
+         <result wizard:action="device_specific" />
+     </WizardAction>
+     <WizardAction
+         id="device_specific"
+-        wizard:uri="intent:#Intent;package=org.lineageos.setupwizard;action=org.lineageos.setupwizard.DEVICE_SPECIFIC;end">
++        wizard:uri="intent:#Intent;package=org.foxirom.setupwizard;action=org.lineageos.setupwizard.DEVICE_SPECIFIC;end">
+         <result wizard:action="recovery_update" />
+     </WizardAction>
+     <WizardAction
+         id="recovery_update"
+-        wizard:uri="intent:#Intent;package=org.lineageos.setupwizard;action=org.lineageos.setupwizard.LINEAGE_RECOVERY_UPDATE;end">
++        wizard:uri="intent:#Intent;package=org.foxirom.setupwizard;action=org.lineageos.setupwizard.LINEAGE_RECOVERY_UPDATE;end">
+         <result wizard:action="lineage_settings" />
+     </WizardAction>
+     <WizardAction
+         id="lineage_settings"
+-        wizard:uri="intent:#Intent;package=org.lineageos.setupwizard;action=org.lineageos.setupwizard.LINEAGE_SETTINGS;end">
++        wizard:uri="intent:#Intent;package=org.foxirom.setupwizard;action=org.lineageos.setupwizard.LINEAGE_SETTINGS;end">
+         <result wizard:action="theme_settings" />
+     </WizardAction>
+     <WizardAction
+         id="theme_settings"
+-        wizard:uri="intent:#Intent;package=org.lineageos.setupwizard;action=org.lineageos.setupwizard.THEME_SETTINGS;end">
++        wizard:uri="intent:#Intent;package=org.foxirom.setupwizard;action=org.lineageos.setupwizard.THEME_SETTINGS;end">
+         <result wizard:action="navigation_settings" />
+     </WizardAction>
+     <WizardAction
+         id="navigation_settings"
+-        wizard:uri="intent:#Intent;package=org.lineageos.setupwizard;action=org.lineageos.setupwizard.NAVIGATION_SETTINGS;end">
++        wizard:uri="intent:#Intent;package=org.foxirom.setupwizard;action=org.lineageos.setupwizard.NAVIGATION_SETTINGS;end">
+         <result wizard:action="finish" />
+     </WizardAction>
+     <WizardAction
+         id="finish"
+-        wizard:uri="intent:#Intent;package=org.lineageos.setupwizard;action=org.lineageos.setupwizard.LINEAGE_SETUP_COMPLETE;end">
++        wizard:uri="intent:#Intent;package=org.foxirom.setupwizard;action=org.lineageos.setupwizard.LINEAGE_SETUP_COMPLETE;end">
+         <result wizard:action="exit" />
+     </WizardAction>
+     <WizardAction
+diff --git a/app/src/main/res/raw/wizard_script_user.xml b/app/src/main/res/raw/wizard_script_user.xml
+index 862afd4..f9ebd98 100644
+--- a/app/src/main/res/raw/wizard_script_user.xml
++++ b/app/src/main/res/raw/wizard_script_user.xml
+@@ -135,7 +135,7 @@
+     </WizardAction>
+     <WizardAction
+         id="oem_post_setup"
+-        wizard:uri="intent:#Intent;package=org.lineageos.setupwizard;action=org.lineageos.setupwizard.LINEAGE_SETUP_COMPLETE;end" />
++        wizard:uri="intent:#Intent;package=org.foxirom.setupwizard;action=org.lineageos.setupwizard.LINEAGE_SETUP_COMPLETE;end" />
+     <WizardAction
+         id="kid_post_setup"
+         wizard:uri="intent:#Intent;package=com.google.android.setupwizard;action=com.google.android.setupwizard.KID_POST_SETUP;end" />
+diff --git a/app/src/main/res/values/config.xml b/app/src/main/res/values/config.xml
+index 05a9d6d..0d362b5 100644
+--- a/app/src/main/res/values/config.xml
++++ b/app/src/main/res/values/config.xml
+@@ -7,7 +7,7 @@
+ <resources>
+     <integer name="local_picker_items">3</integer>
+     <bool name="check_custom_theme_by_default">true</bool>
+-    <string name="wizard_script_uri" translatable="false">android.resource://org.lineageos.setupwizard/raw/wizard_script</string>
+-    <string name="wizard_script_user_uri" translatable="false">android.resource://org.lineageos.setupwizard/raw/wizard_script_user</string>
++    <string name="wizard_script_uri" translatable="false">android.resource://org.foxirom.setupwizard/raw/wizard_script</string>
++    <string name="wizard_script_user_uri" translatable="false">android.resource://org.foxirom.setupwizard/raw/wizard_script_user</string>
+     <bool name="config_isLargeNoTouch">false</bool>
+ </resources>
+diff --git a/app/src/main/res/values/foxi_strings.xml b/app/src/main/res/values/foxi_strings.xml
+new file mode 100644
+index 0000000..a1dd0c3
+--- /dev/null
++++ b/app/src/main/res/values/foxi_strings.xml
+@@ -0,0 +1,36 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++     SPDX-License-Identifier: Apache-2.0
++-->
++<resources xmlns:xliff="urn:oasis:names:tc:xliff:document:1.2">
++    <string name="foxirom_components">Optional apps</string>
++    <string name="foxirom_components_summary">Install or uninstall apps of this system, or from the internet</string>
++    <string name="foxirom_components_description">Only the apps which you turn on get installed. Some are a part of the system, others are downloaded. You can change this later in Settings &gt; Apps.</string>
++    <string name="foxirom_component_gms">Replaces Google Play services, which many apps need, for example for push messages or maps</string>
++    <string name="foxirom_component_vending">For apps which check if the Play Store is there. Leave it out if you want to install Google\'s Play Store.</string>
++    <string name="foxirom_component_online">From the internet</string>
++    <string name="foxirom_component_offline">Needs an internet connection</string>
++    <string name="foxirom_component_file_title">Can\'t download <xliff:g id="app" example="Google Calendar">%1$s</xliff:g></string>
++    <string name="foxirom_component_file_message">If you have a file of this app (APK, APKS, APKM or XAPK), you can install it from there. It must have the signature of the original app.</string>
++    <string name="foxirom_component_file_choose">Choose file</string>
++    <string name="foxirom_component_file_aab">AAB files are only for uploading apps to app stores, Android can\'t install them. You need this app as an APK, APKS, APKM or XAPK file.</string>
++    <string name="foxirom_component_file_processor">This file doesn\'t contain the app for the processor of this device.</string>
++    <string name="foxirom_component_offline_title">Connect to the internet?</string>
++    <string name="foxirom_component_offline_message">Some of these apps have to be downloaded. You can also download them later.</string>
++    <string name="foxirom_privacy">Privacy</string>
++    <string name="foxirom_component_icons">Download app icons</string>
++    <string name="foxirom_component_icons_summary">They come from the same servers as the apps, for example Google Play. These servers then get your IP address, and Google also gets a description of this device.</string>
++    <string name="foxirom_component_connect">Connect</string>
++    <string name="foxirom_component_install">Install</string>
++    <string name="foxirom_component_install_title">Install <xliff:g id="app" example="Google Calendar">%1$s</xliff:g>?</string>
++    <string name="foxirom_component_download">It will be downloaded from <xliff:g id="source" example="Google Play">%1$s</xliff:g>.</string>
++    <string name="foxirom_component_download_size">It will be downloaded from <xliff:g id="source" example="Google Play">%1$s</xliff:g> (<xliff:g id="size" example="33 MB">%2$s</xliff:g>).</string>
++    <string name="foxirom_component_metered">This connection may cost extra or have a limit, for example mobile data.</string>
++    <string name="foxirom_component_replaces">This uninstalls <xliff:g id="app" example="microG Services">%1$s</xliff:g> and deletes its data. Only one of them can be installed.</string>
++    <string name="foxirom_component_downloading">Downloading: <xliff:g id="progress" example="42 %">%1$s</xliff:g></string>
++    <string name="foxirom_component_update">Update <xliff:g id="app" example="microG Services">%1$s</xliff:g></string>
++    <string name="foxirom_component_uninstall">Uninstall</string>
++    <string name="foxirom_component_uninstall_title">Uninstall <xliff:g id="app" example="Calendar">%1$s</xliff:g>?</string>
++    <string name="foxirom_component_uninstall_message">The data of this app will be deleted. You can install the app again at any time.</string>
++    <string name="foxirom_component_failed">That didn\'t work: <xliff:g id="error" example="Not enough storage">%1$s</xliff:g></string>
++</resources>
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index ed0a970..57b7af8 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -8,9 +8,9 @@
+     <string name="app_name">Setup Wizard</string>
+     <string name="os_name" translatable="false">LineageOS</string>
+ 
+-    <string name="lineage_wizard_script_uri" translatable="false">android.resource://org.lineageos.setupwizard/raw/lineage_wizard_script</string>
+-    <string name="lineage_wizard_script_user_uri" translatable="false">android.resource://org.lineageos.setupwizard/raw/lineage_wizard_script_user</string>
+-    <string name="lineage_wizard_script_managed_profile_uri" translatable="false">android.resource://org.lineageos.setupwizard/raw/lineage_wizard_script_managed_profile</string>
++    <string name="lineage_wizard_script_uri" translatable="false">android.resource://org.foxirom.setupwizard/raw/lineage_wizard_script</string>
++    <string name="lineage_wizard_script_user_uri" translatable="false">android.resource://org.foxirom.setupwizard/raw/lineage_wizard_script_user</string>
++    <string name="lineage_wizard_script_managed_profile_uri" translatable="false">android.resource://org.foxirom.setupwizard/raw/lineage_wizard_script_managed_profile</string>
+ 
+     <string name="activity_label_empty" />
+ 
+diff --git a/app/src/main/res/xml/foxirom_components_items.xml b/app/src/main/res/xml/foxirom_components_items.xml
+new file mode 100644
+index 0000000..21b9c19
+--- /dev/null
++++ b/app/src/main/res/xml/foxirom_components_items.xml
+@@ -0,0 +1,6 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++     SPDX-License-Identifier: Apache-2.0
++-->
++<!-- ComponentsActivity adds the apps -->
++<ItemGroup />

@@ -1,0 +1,1501 @@
+Subject: [PATCH] Let apps share the libraries of another APK
+
+shared_library_apk: "name" in an android_app uses the static libraries of
+the android_app "name" at runtime. Their classes and resources aren't
+compiled into the app again. A library is shared if both have it in their
+static_libs, nothing else has to be listed.
+
+The product configuration can list the apps too (shared_library_apk in
+soong_config_set), so they don't need a change in their Android.bp.
+
+With keep_only_used_classes: true, each app writes down which classes of the
+other APK it uses, and R8 only keeps these (and what they need themselves).
+
+The other APK is installed into the framework folder with
+installed_as_library: true, and needs a <library> in etc/permissions. The
+apps get the <uses-library> automatically. ninja builds it first, and only
+if one of its files changed.
+---
+diff --git a/cmd/shared_library_apk/Android.bp b/cmd/shared_library_apk/Android.bp
+new file mode 100644
+index 0000000..3f5c698
+--- /dev/null
++++ b/cmd/shared_library_apk/Android.bp
+@@ -0,0 +1,16 @@
++package {
++    default_applicable_licenses: ["Android-Apache-2.0"],
++}
++
++blueprint_go_binary {
++    name: "shared_library_apk",
++    deps: ["android-archive-zip"],
++    srcs: [
++        "references.go",
++        "shared_library_apk.go",
++    ],
++    testSrcs: [
++        "references_test.go",
++        "shared_library_apk_test.go",
++    ],
++}
+diff --git a/cmd/shared_library_apk/references.go b/cmd/shared_library_apk/references.go
+new file mode 100644
+index 0000000..55aa02e
+--- /dev/null
++++ b/cmd/shared_library_apk/references.go
+@@ -0,0 +1,237 @@
++package main
++
++import (
++	"bytes"
++	"encoding/binary"
++	"fmt"
++	"io"
++	"maps"
++	"os"
++	"regexp"
++	"slices"
++	"strings"
++
++	"android/soong/third_party/zip"
++)
++
++// classFile has what is needed here of a .class file. All names are like java/lang/Object.
++type classFile struct {
++	// The superclass and the interfaces
++	parents []string
++	// All strings: names of classes, signatures, and the strings in the code
++	strings []string
++}
++
++const (
++	constantUtf8  = 1
++	constantClass = 7
++)
++
++// The size of the entries of the constant pool, without the tag
++var constantSizes = map[byte]int{
++	3: 4, 4: 4, 5: 8, 6: 8, constantClass: 2, 8: 2, 9: 4, 10: 4, 11: 4, 12: 4, 15: 3, 16: 2, 17: 4, 18: 4, 19: 2, 20: 2,
++}
++
++func parseClass(data []byte) (class *classFile, err error) {
++	defer func() {
++		if recover() != nil {
++			class, err = nil, fmt.Errorf("broken class file")
++		}
++	}()
++	if binary.BigEndian.Uint32(data) != 0xcafebabe {
++		return nil, fmt.Errorf("not a class file")
++	}
++	u16 := func(offset int) int { return int(binary.BigEndian.Uint16(data[offset:])) }
++
++	count := u16(8)
++	utf8 := make(map[int]string, count)
++	classes := make(map[int]int)
++	class = &classFile{}
++	offset := 10
++	for i := 1; i < count; i++ {
++		tag := data[offset]
++		offset++
++		if tag == constantUtf8 {
++			length := u16(offset)
++			utf8[i] = string(data[offset+2 : offset+2+length])
++			class.strings = append(class.strings, utf8[i])
++			offset += 2 + length
++			continue
++		}
++		size, ok := constantSizes[tag]
++		if !ok {
++			return nil, fmt.Errorf("unknown constant %d", tag)
++		}
++		if tag == constantClass {
++			classes[i] = u16(offset)
++		}
++		if size == 8 {
++			// long and double use two numbers
++			i++
++		}
++		offset += size
++	}
++
++	// Flags, this class, superclass, interfaces
++	parents := []int{u16(offset + 4)}
++	for i := range u16(offset + 6) {
++		parents = append(parents, u16(offset+8+2*i))
++	}
++	for _, i := range parents {
++		if i != 0 {
++			class.parents = append(class.parents, utf8[classes[i]])
++		}
++	}
++	return class, nil
++}
++
++// forEachClass calls f for each class file in the jar.
++func forEachClass(path string, f func(name string, class *classFile)) error {
++	jar, err := zip.OpenReader(path)
++	if err != nil {
++		return fmt.Errorf("%s: %w", path, err)
++	}
++	defer jar.Close()
++	for _, file := range jar.File {
++		if !isClass(file.Name) {
++			continue
++		}
++		r, err := file.Open()
++		if err != nil {
++			return fmt.Errorf("%s: %s: %w", path, file.Name, err)
++		}
++		data, err := io.ReadAll(r)
++		r.Close()
++		if err != nil {
++			return fmt.Errorf("%s: %s: %w", path, file.Name, err)
++		}
++		class, err := parseClass(data)
++		if err != nil {
++			return fmt.Errorf("%s: %s: %w", path, file.Name, err)
++		}
++		f(strings.TrimSuffix(file.Name, ".class"), class)
++	}
++	return nil
++}
++
++// Classes in descriptors and generic signatures, like in (Lkotlin/Unit;[I)Ljava/util/List<La/B;>;
++var signatureClass = regexp.MustCompile(`L([^;<>:()\[*+.]+)`)
++
++// findReferences adds the classes which are in s: the name of a class (also with dots, for
++// Class.forName), or a signature.
++func findReferences(s string, isShared func(string) bool, add func(string)) {
++	if s == "" || len(s) > 0xffff {
++		return
++	}
++	if isShared(s) {
++		add(s)
++	} else if name := strings.ReplaceAll(s, ".", "/"); name != s && isShared(name) {
++		add(name)
++	}
++	if strings.ContainsAny(s[:1], "L([<T") {
++		for _, match := range signatureClass.FindAllStringSubmatch(s, -1) {
++			if isShared(match[1]) {
++				add(match[1])
++			}
++		}
++	}
++}
++
++var keptClass = regexp.MustCompile(`(?m)^-keep class (\S+)`)
++
++func writeReferences(inputs []string, shared, out string) error {
++	names, err := classNames(shared)
++	if err != nil {
++		return err
++	}
++	used := make(map[string]bool)
++	isShared := func(name string) bool { return names[name] }
++	add := func(name string) { used[name] = true }
++	for _, input := range inputs {
++		if strings.HasSuffix(input, ".jar") {
++			err := forEachClass(input, func(_ string, class *classFile) {
++				for _, s := range class.strings {
++					findReferences(s, isShared, add)
++				}
++			})
++			if err != nil {
++				return err
++			}
++			continue
++		}
++		// From aapt2: the classes in the layouts and the manifest
++		options, err := os.ReadFile(input)
++		if err != nil {
++			return err
++		}
++		for _, match := range keptClass.FindAllSubmatch(options, -1) {
++			findReferences(string(match[1]), isShared, add)
++		}
++	}
++	text := &bytes.Buffer{}
++	for _, name := range slices.Sorted(maps.Keys(used)) {
++		fmt.Fprintln(text, name)
++	}
++	return writeIfChanged(out, text.Bytes())
++}
++
++// writeRules keeps the public and protected members of the classes which the apps use, and of all
++// their superclasses and interfaces: an app can call or override what its class inherits. R8 finds
++// out what these classes need themselves.
++func writeRules(inputs []string, shared, out string) error {
++	parents := make(map[string][]string)
++	err := forEachClass(shared, func(name string, class *classFile) {
++		parents[name] = class.parents
++	})
++	if err != nil {
++		return err
++	}
++	used := make(map[string]bool)
++	var add func(name string)
++	add = func(name string) {
++		if classParents, ok := parents[name]; ok && !used[name] {
++			used[name] = true
++			for _, parent := range classParents {
++				add(parent)
++			}
++		}
++	}
++	for _, input := range inputs {
++		references, err := os.ReadFile(input)
++		if err != nil {
++			return err
++		}
++		for _, name := range strings.Fields(string(references)) {
++			add(name)
++		}
++	}
++	text := &bytes.Buffer{}
++	fmt.Fprintln(text, "# The classes which the apps use, made by shared_library_apk")
++	for _, name := range slices.Sorted(maps.Keys(used)) {
++		fmt.Fprintf(text, "-keep class %s { public protected *; }\n", strings.ReplaceAll(name, "/", "."))
++	}
++	return writeIfChanged(out, text.Bytes())
++}
++
++func classNames(path string) (map[string]bool, error) {
++	jar, err := zip.OpenReader(path)
++	if err != nil {
++		return nil, fmt.Errorf("%s: %w", path, err)
++	}
++	defer jar.Close()
++	names := make(map[string]bool, len(jar.File))
++	for _, file := range jar.File {
++		if isClass(file.Name) {
++			names[strings.TrimSuffix(file.Name, ".class")] = true
++		}
++	}
++	return names, nil
++}
++
++// writeIfChanged keeps the time of the file if it stays the same, so ninja doesn't run R8 again.
++func writeIfChanged(path string, data []byte) error {
++	if old, err := os.ReadFile(path); err == nil && bytes.Equal(old, data) {
++		return nil
++	}
++	return os.WriteFile(path, data, 0666)
++}
+diff --git a/cmd/shared_library_apk/references_test.go b/cmd/shared_library_apk/references_test.go
+new file mode 100644
+index 0000000..425fde8
+--- /dev/null
++++ b/cmd/shared_library_apk/references_test.go
+@@ -0,0 +1,120 @@
++package main
++
++import (
++	"bytes"
++	"encoding/binary"
++	"os"
++	"path/filepath"
++	"testing"
++
++	"android/soong/third_party/zip"
++)
++
++// makeClass returns a class file without members. All strings are in the constant pool.
++func makeClass(name, superclass string, interfaces []string, others ...string) []byte {
++	pool := &bytes.Buffer{}
++	count := uint16(1)
++	utf8 := func(s string) uint16 {
++		pool.WriteByte(1)
++		binary.Write(pool, binary.BigEndian, uint16(len(s)))
++		pool.WriteString(s)
++		count++
++		return count - 1
++	}
++	class := func(s string) uint16 {
++		index := utf8(s)
++		pool.WriteByte(7)
++		binary.Write(pool, binary.BigEndian, index)
++		count++
++		return count - 1
++	}
++	// Uses two numbers
++	pool.WriteByte(5)
++	binary.Write(pool, binary.BigEndian, uint64(1))
++	count += 2
++	for _, s := range others {
++		utf8(s)
++	}
++	end := []uint16{1, class(name), class(superclass), uint16(len(interfaces))}
++	for _, s := range interfaces {
++		end = append(end, class(s))
++	}
++	out := &bytes.Buffer{}
++	binary.Write(out, binary.BigEndian, []uint16{0xcafe, 0xbabe, 0, 65, count})
++	out.Write(pool.Bytes())
++	binary.Write(out, binary.BigEndian, append(end, 0, 0, 0))
++	return out.Bytes()
++}
++
++func writeClasses(t *testing.T, path string, classes map[string][]byte) {
++	t.Helper()
++	file, err := os.Create(path)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer file.Close()
++	jar := zip.NewWriter(file)
++	for name, data := range classes {
++		w, err := jar.Create(name + ".class")
++		if err != nil {
++			t.Fatal(err)
++		}
++		w.Write(data)
++	}
++	if err := jar.Close(); err != nil {
++		t.Fatal(err)
++	}
++}
++
++func TestReferencesAndRules(t *testing.T) {
++	dir := t.TempDir()
++	path := func(name string) string { return filepath.Join(dir, name) }
++	const object = "java/lang/Object"
++	writeClasses(t, path("library.jar"), map[string][]byte{
++		"l/Base":      makeClass("l/Base", object, nil),
++		"l/Interface": makeClass("l/Interface", object, nil),
++		"l/Super":     makeClass("l/Super", "l/Base", []string{"l/Interface"}),
++		"l/Argument":  makeClass("l/Argument", object, nil),
++		"l/Generic":   makeClass("l/Generic", object, nil),
++		"l/ByName$1":  makeClass("l/ByName$1", object, nil),
++		"l/View":      makeClass("l/View", object, nil),
++		"l/Unused":    makeClass("l/Unused", object, nil),
++	})
++	writeClasses(t, path("app.jar"), map[string][]byte{
++		"a/App": makeClass("a/App", "l/Super", nil, "(ILl/Argument;)V", "Ljava/util/List<Ll/Generic;>;", "l.ByName$1",
++			"some l/Unused text"),
++	})
++	options := "# view AndroidManifest.xml #generated:1\n-keep class l.View { <init>(android.content.Context); }\n"
++	if err := os.WriteFile(path("proguard.options"), []byte(options), 0666); err != nil {
++		t.Fatal(err)
++	}
++
++	if err := writeReferences([]string{path("app.jar"), path("proguard.options")}, path("library.jar"), path("app.txt")); err != nil {
++		t.Fatal(err)
++	}
++	references, err := os.ReadFile(path("app.txt"))
++	if err != nil {
++		t.Fatal(err)
++	}
++	if want := "l/Argument\nl/ByName$1\nl/Generic\nl/Super\nl/View\n"; string(references) != want {
++		t.Errorf("want:\n%s\ngot:\n%s", want, references)
++	}
++
++	if err := os.WriteFile(path("other.txt"), []byte("l/Super\nl/Missing\n"), 0666); err != nil {
++		t.Fatal(err)
++	}
++	if err := writeRules([]string{path("app.txt"), path("other.txt")}, path("library.jar"), path("rules.flags")); err != nil {
++		t.Fatal(err)
++	}
++	rules, err := os.ReadFile(path("rules.flags"))
++	if err != nil {
++		t.Fatal(err)
++	}
++	want := "# The classes which the apps use, made by shared_library_apk\n"
++	for _, name := range []string{"l.Argument", "l.Base", "l.ByName$1", "l.Generic", "l.Interface", "l.Super", "l.View"} {
++		want += "-keep class " + name + " { public protected *; }\n"
++	}
++	if string(rules) != want {
++		t.Errorf("want:\n%s\ngot:\n%s", want, rules)
++	}
++}
+diff --git a/cmd/shared_library_apk/shared_library_apk.go b/cmd/shared_library_apk/shared_library_apk.go
+new file mode 100644
+index 0000000..8c92926
+--- /dev/null
++++ b/cmd/shared_library_apk/shared_library_apk.go
+@@ -0,0 +1,235 @@
++// shared_library_apk prepares the files of an app which uses the libraries in the APK of another
++// module (shared_library_apk in the Android.bp of the app) instead of having its own copies.
++//
++//	shared_library_apk classes -o out.jar -shared library.jar in.jar
++//	    Copies in.jar without the classes which are in library.jar.
++//
++//	shared_library_apk rtxt -o out.txt -shared library/R.txt R.txt
++//	    Adds the resources of the library to the ones of the app.
++//
++//	shared_library_apk references -o out.txt -shared library.jar app.jar proguard.options
++//	    Lists the classes of library.jar which the code, the layouts and the manifest of the app use.
++//
++//	shared_library_apk rules -o out.flags -shared library.jar references.txt...
++//	    Writes the rules for R8 to keep the classes in the lists, with everything the apps can use.
++package main
++
++import (
++	"bufio"
++	"bytes"
++	"flag"
++	"fmt"
++	"io"
++	"os"
++	"slices"
++	"strconv"
++	"strings"
++
++	"android/soong/third_party/zip"
++)
++
++func main() {
++	if len(os.Args) < 2 {
++		fail(fmt.Errorf("usage: shared_library_apk classes|rtxt|references|rules -o out -shared library in..."))
++	}
++	flags := flag.NewFlagSet(os.Args[1], flag.ExitOnError)
++	out := flags.String("o", "", "output file")
++	shared := flags.String("shared", "", "file of the shared library")
++	flags.Parse(os.Args[2:])
++	if *out == "" || *shared == "" || flags.NArg() == 0 {
++		fail(fmt.Errorf("-o, -shared and an input are needed"))
++	}
++
++	var err error
++	switch os.Args[1] {
++	case "classes":
++		err = removeClasses(flags.Arg(0), *shared, *out)
++	case "rtxt":
++		err = mergeRTxtFiles(flags.Arg(0), *shared, *out)
++	case "references":
++		err = writeReferences(flags.Args(), *shared, *out)
++	case "rules":
++		err = writeRules(flags.Args(), *shared, *out)
++	default:
++		err = fmt.Errorf("unknown command %q", os.Args[1])
++	}
++	if err != nil {
++		os.Remove(*out)
++		fail(err)
++	}
++}
++
++func fail(err error) {
++	fmt.Fprintln(os.Stderr, "shared_library_apk:", err)
++	os.Exit(1)
++}
++
++func isClass(name string) bool {
++	return strings.HasSuffix(name, ".class") && !strings.HasPrefix(name, "META-INF/") &&
++		name != "module-info.class"
++}
++
++// removeClasses goes by the name only. At runtime the class loader of the shared library is always
++// asked first, so a class with the same name but other content would never be used either.
++func removeClasses(in, shared, out string) error {
++	sharedJar, err := zip.OpenReader(shared)
++	if err != nil {
++		return fmt.Errorf("%s: %w", shared, err)
++	}
++	defer sharedJar.Close()
++	remove := make(map[string]bool, len(sharedJar.File))
++	for _, f := range sharedJar.File {
++		if isClass(f.Name) {
++			remove[f.Name] = true
++		}
++	}
++
++	inJar, err := zip.OpenReader(in)
++	if err != nil {
++		return fmt.Errorf("%s: %w", in, err)
++	}
++	defer inJar.Close()
++	file, err := os.Create(out)
++	if err != nil {
++		return err
++	}
++	defer file.Close()
++	buffer := bufio.NewWriterSize(file, 1<<20)
++	outJar := zip.NewWriter(buffer)
++	for _, f := range inJar.File {
++		if remove[f.Name] {
++			continue
++		}
++		if err := outJar.CopyFrom(f, f.Name); err != nil {
++			return fmt.Errorf("%s: %s: %w", in, f.Name, err)
++		}
++	}
++	if err := outJar.Close(); err != nil {
++		return err
++	}
++	if err := buffer.Flush(); err != nil {
++		return err
++	}
++	return file.Close()
++}
++
++func mergeRTxtFiles(in, shared, out string) error {
++	app, err := os.ReadFile(in)
++	if err != nil {
++		return err
++	}
++	library, err := os.ReadFile(shared)
++	if err != nil {
++		return err
++	}
++	merged := &bytes.Buffer{}
++	if err := mergeRTxt(merged, app, library); err != nil {
++		return err
++	}
++	return os.WriteFile(out, merged.Bytes(), 0666)
++}
++
++// A line of R.txt, "int type name value", or a styleable with all of its lines:
++//
++//	int[] styleable name { id, id }
++//	int styleable name_attribute index
++type rTxtEntry struct {
++	line       string
++	attributes []attribute // only of a styleable
++}
++
++type attribute struct {
++	name string // styleable_attribute
++	id   string
++}
++
++func parseRTxt(data []byte) (keys []string, entries map[string]rTxtEntry, err error) {
++	entries = make(map[string]rTxtEntry)
++	var styleable string
++	var ids []string
++	for _, line := range strings.Split(string(data), "\n") {
++		line = strings.TrimSpace(line)
++		if line == "" {
++			continue
++		}
++		parts := strings.SplitN(line, " ", 4)
++		if len(parts) != 4 {
++			return nil, nil, fmt.Errorf("unknown line in R.txt: %q", line)
++		}
++		key := parts[1] + " " + parts[2]
++		if parts[0] == "int" && parts[1] == "styleable" {
++			index, err := strconv.Atoi(parts[3])
++			if err != nil || index < 0 || index >= len(ids) {
++				return nil, nil, fmt.Errorf("wrong index in R.txt: %q", line)
++			}
++			entry := entries[styleable]
++			entry.attributes = append(entry.attributes, attribute{parts[2], ids[index]})
++			entries[styleable] = entry
++			continue
++		}
++		if parts[0] == "int[]" {
++			styleable = key
++			ids = strings.FieldsFunc(parts[3], func(r rune) bool { return strings.ContainsRune("{}, ", r) })
++		}
++		if _, exists := entries[key]; !exists {
++			keys = append(keys, key)
++		}
++		entries[key] = rTxtEntry{line: line}
++	}
++	return keys, entries, nil
++}
++
++// mergeRTxt writes everything of app, then what only library has. If both have a styleable, the
++// result has the attributes of both, like when aapt2 links the library into the app.
++func mergeRTxt(out io.Writer, app, library []byte) error {
++	appKeys, appEntries, err := parseRTxt(app)
++	if err != nil {
++		return err
++	}
++	libraryKeys, libraryEntries, err := parseRTxt(library)
++	if err != nil {
++		return err
++	}
++	for _, key := range appKeys {
++		entry := appEntries[key]
++		if err := writeEntry(out, key, entry, libraryEntries[key].attributes); err != nil {
++			return err
++		}
++	}
++	for _, key := range libraryKeys {
++		if _, exists := appEntries[key]; !exists {
++			if err := writeEntry(out, key, libraryEntries[key], nil); err != nil {
++				return err
++			}
++		}
++	}
++	return nil
++}
++
++func writeEntry(out io.Writer, key string, entry rTxtEntry, more []attribute) error {
++	if !strings.HasPrefix(key, "styleable ") {
++		_, err := fmt.Fprintln(out, entry.line)
++		return err
++	}
++	attributes := slices.Clone(entry.attributes)
++	for _, a := range more {
++		if !slices.ContainsFunc(attributes, func(b attribute) bool { return a.name == b.name }) {
++			attributes = append(attributes, a)
++		}
++	}
++	// Resources.obtainStyledAttributes() needs them in this order. All IDs have the same length.
++	slices.SortStableFunc(attributes, func(a, b attribute) int { return strings.Compare(a.id, b.id) })
++	var ids []string
++	for _, a := range attributes {
++		ids = append(ids, a.id)
++	}
++	if _, err := fmt.Fprintf(out, "int[] %s { %s }\n", key, strings.Join(ids, ", ")); err != nil {
++		return err
++	}
++	for i, a := range attributes {
++		if _, err := fmt.Fprintf(out, "int styleable %s %d\n", a.name, i); err != nil {
++			return err
++		}
++	}
++	return nil
++}
+diff --git a/cmd/shared_library_apk/shared_library_apk_test.go b/cmd/shared_library_apk/shared_library_apk_test.go
+new file mode 100644
+index 0000000..9279eee
+--- /dev/null
++++ b/cmd/shared_library_apk/shared_library_apk_test.go
+@@ -0,0 +1,97 @@
++package main
++
++import (
++	"bytes"
++	"os"
++	"path/filepath"
++	"slices"
++	"testing"
++
++	"android/soong/third_party/zip"
++)
++
++func writeJar(t *testing.T, path string, names ...string) {
++	t.Helper()
++	file, err := os.Create(path)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer file.Close()
++	jar := zip.NewWriter(file)
++	for _, name := range names {
++		w, err := jar.Create(name)
++		if err != nil {
++			t.Fatal(err)
++		}
++		w.Write([]byte(path + name))
++	}
++	if err := jar.Close(); err != nil {
++		t.Fatal(err)
++	}
++}
++
++func TestRemoveClasses(t *testing.T) {
++	dir := t.TempDir()
++	app, library, out := filepath.Join(dir, "app"), filepath.Join(dir, "library"), filepath.Join(dir, "out")
++	writeJar(t, app, "META-INF/MANIFEST.MF", "a/App.class", "b/Lib.class", "b/Lib$1.class", "b/Other.class", "b/data")
++	writeJar(t, library, "META-INF/MANIFEST.MF", "b/Lib.class", "b/Lib$1.class", "b/data")
++	if err := removeClasses(app, library, out); err != nil {
++		t.Fatal(err)
++	}
++	jar, err := zip.OpenReader(out)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer jar.Close()
++	var names []string
++	for _, f := range jar.File {
++		names = append(names, f.Name)
++	}
++	want := []string{"META-INF/MANIFEST.MF", "a/App.class", "b/Other.class", "b/data"}
++	if !slices.Equal(names, want) {
++		t.Errorf("want %q, got %q", want, names)
++	}
++}
++
++func TestMergeRTxt(t *testing.T) {
++	app := `int color both 0x7f010000
++int id app 0x7f020000
++int[] styleable Both { 0x01010000, 0x7e030001, 0x7f030000 }
++int styleable Both_android_text 0
++int styleable Both_shared 1
++int styleable Both_app 2
++int[] styleable Empty {  }
++`
++	library := `int color both 0x7e010000
++int color library 0x7e010001
++int[] styleable Both { 0x7e030000, 0x7e030001 }
++int styleable Both_library 0
++int styleable Both_shared 1
++int[] styleable Library { 0x7e030000, 0x7e030001 }
++int styleable Library_a 0
++int styleable Library_b 1
++`
++	want := `int color both 0x7f010000
++int id app 0x7f020000
++int[] styleable Both { 0x01010000, 0x7e030000, 0x7e030001, 0x7f030000 }
++int styleable Both_android_text 0
++int styleable Both_library 1
++int styleable Both_shared 2
++int styleable Both_app 3
++int[] styleable Empty {  }
++int color library 0x7e010001
++int[] styleable Library { 0x7e030000, 0x7e030001 }
++int styleable Library_a 0
++int styleable Library_b 1
++`
++	out := &bytes.Buffer{}
++	if err := mergeRTxt(out, []byte(app), []byte(library)); err != nil {
++		t.Fatal(err)
++	}
++	if out.String() != want {
++		t.Errorf("want:\n%s\ngot:\n%s", want, out.String())
++	}
++	if err := mergeRTxt(out, []byte("int color"), nil); err == nil {
++		t.Errorf("want an error for a broken line")
++	}
++}
+diff --git a/java/Android.bp b/java/Android.bp
+index 70d4eb2..209db90 100644
+--- a/java/Android.bp
++++ b/java/Android.bp
+@@ -82,6 +82,7 @@ bootstrap_go_package {
+         "rro.go",
+         "sdk.go",
+         "sdk_library.go",
++        "shared_library_apk.go",
+         "sdk_library_internal.go",
+         "sdk_version_violations.go",
+         "support_libraries.go",
+@@ -125,6 +126,7 @@ bootstrap_go_package {
+         "ravenwood_test.go",
+         "rro_test.go",
+         "sdk_library_test.go",
++        "shared_library_apk_test.go",
+         "sdk_test.go",
+         "sdk_version_test.go",
+         "system_modules_test.go",
+diff --git a/java/aar.go b/java/aar.go
+index 3a67546..b26a74a 100644
+--- a/java/aar.go
++++ b/java/aar.go
+@@ -462,6 +462,11 @@ type aaptBuildActionOptions struct {
+ 	extraLinkFlags                 []string
+ 	aconfigTextFiles               android.Paths
+ 	usesLibrary                    *usesLibrary
++	// If sharedLibraryApk is not nil, the resources of the libraries in it aren't linked again.
++	sharedLibraryApk *sharedLibraryApk
++	// Compile the overlays of the device and product into the package, instead of making a RRO. For
++	// packages which aren't installed as an app: a RRO can only be for one that is.
++	includeOverlays bool
+ 	// If rroDirs is provided, it will be used to generate package-res.apk
+ 	rroDirs *android.Paths
+ 	// If manifestForAapt is not nil, it will be used for aapt instead of the default source manifest.
+@@ -560,10 +565,25 @@ func (a *aapt) buildActions(ctx android.ModuleContext, opts aaptBuildActionOptio
+ 	a.rroDirsDepSet = depset.NewBuilder[rroDir](depset.TOPOLOGICAL).
+ 		Direct(rroDirs...).
+ 		Transitive(staticRRODirsDepSet).Build()
++	var includedOverlayDirs android.Paths
++	if opts.includeOverlays {
++		// The last one wins
++		includedOverlayDirs = append(filterRRO(a.rroDirsDepSet, device), filterRRO(a.rroDirsDepSet, product)...)
++		a.rroDirsDepSet = depset.DepSet[rroDir]{}
++	}
+ 
+ 	linkFlags = append(linkFlags, libFlags...)
+ 	linkDeps = append(linkDeps, sharedExportPackages...)
+-	linkDeps = append(linkDeps, staticDeps.resPackages()...)
++	staticResPackages := staticDeps.resPackages()
++	if opts.sharedLibraryApk != nil {
++		if !a.useResourceProcessorBusyBox(ctx) {
++			ctx.PropertyErrorf("shared_library_apk", "needs use_resource_processor: true")
++		}
++		staticResPackages = opts.sharedLibraryApk.removeResPackages(ctx, staticResPackages)
++		linkFlags = append(linkFlags, opts.sharedLibraryApk.linkFlags(ctx)...)
++		linkDeps = append(linkDeps, opts.sharedLibraryApk.resources)
++	}
++	linkDeps = append(linkDeps, staticResPackages...)
+ 	linkFlags = append(linkFlags, opts.extraLinkFlags...)
+ 	if a.isLibrary {
+ 		linkFlags = append(linkFlags, "--static-lib")
+@@ -604,7 +624,7 @@ func (a *aapt) buildActions(ctx android.ModuleContext, opts aaptBuildActionOptio
+ 
+ 	// AAPT2 overlays are in lowest to highest priority order, reverse the topological order
+ 	// of transitiveStaticLibs.
+-	transitiveStaticLibs := android.ReversePaths(staticDeps.resPackages())
++	transitiveStaticLibs := android.ReversePaths(staticResPackages)
+ 
+ 	if a.isLibrary && a.useResourceProcessorBusyBox(ctx) {
+ 		// When building an android_library with ResourceProcessorBusyBox enabled treat static library dependencies
+@@ -659,6 +679,9 @@ func (a *aapt) buildActions(ctx android.ModuleContext, opts aaptBuildActionOptio
+ 			compiledOverlay = append(compiledOverlay, aapt2Compile(ctx, dir.dir, dir.files,
+ 				compileFlags, a.filterProduct(), opts.aconfigTextFiles).Paths()...)
+ 		}
++		first, others := a.compileResInDir(ctx, includedOverlayDirs, compileFlags, opts.aconfigTextFiles)
++		compiledOverlay = append(compiledOverlay, first...)
++		compiledOverlay = append(compiledOverlay, others...)
+ 	}
+ 
+ 	var splitPackages android.WritablePaths
+@@ -723,7 +746,11 @@ func (a *aapt) buildActions(ctx android.ModuleContext, opts aaptBuildActionOptio
+ 
+ 	if a.useResourceProcessorBusyBox(ctx) {
+ 		rJar := android.PathForModuleOut(ctx, "busybox/R.jar")
+-		resourceProcessorBusyBoxGenerateBinaryR(ctx, rTxt, a.mergedManifestFile, rJar, staticDeps, a.isLibrary, a.aaptProperties.Aaptflags,
++		var allRTxt android.Path = rTxt
++		if opts.sharedLibraryApk != nil {
++			allRTxt = opts.sharedLibraryApk.mergeRTxt(ctx, rTxt)
++		}
++		resourceProcessorBusyBoxGenerateBinaryR(ctx, allRTxt, a.mergedManifestFile, rJar, staticDeps, a.isLibrary, a.aaptProperties.Aaptflags,
+ 			opts.forceNonFinalResourceIDs)
+ 		aapt2ExtractExtraPackages(ctx, extraPackages, rJar)
+ 		transitiveRJars = append(transitiveRJars, rJar)
+diff --git a/java/androidmk.go b/java/androidmk.go
+index 12325cc..de65ec1 100644
+--- a/java/androidmk.go
++++ b/java/androidmk.go
+@@ -310,6 +310,13 @@ func (app *AndroidApp) PrepareAndroidMKProviderInfo(config android.Config) *andr
+ 		// Make base_rules.mk not put framework-res in a subdirectory called
+ 		// framework_res.
+ 		info.PrimaryInfo.SetBoolIfTrue("LOCAL_NO_STANDARD_LIBRARIES", true)
++	} else if app.installedAsLibrary() {
++		if app.SystemExtSpecific() {
++			info.PrimaryInfo.SetString("LOCAL_MODULE_PATH", "$(TARGET_OUT_SYSTEM_EXT_JAVA_LIBRARIES)")
++		} else {
++			info.PrimaryInfo.SetString("LOCAL_MODULE_PATH", "$(TARGET_OUT_JAVA_LIBRARIES)")
++		}
++		info.PrimaryInfo.SetBoolIfTrue("LOCAL_NO_STANDARD_LIBRARIES", true)
+ 	}
+ 
+ 	info.PrimaryInfo.SetBoolIfTrue("LOCAL_EXPORT_PACKAGE_RESOURCES", Bool(app.appProperties.Export_package_resources))
+diff --git a/java/app.go b/java/app.go
+index 949edcf..f995b63 100644
+--- a/java/app.go
++++ b/java/app.go
+@@ -237,6 +237,8 @@ type AndroidApp struct {
+ 
+ 	overridableAppProperties overridableAppProperties
+ 
++	sharedLibraryApkProperties sharedLibraryApkProperties
++
+ 	jniLibs                  []jniLib
+ 	installPathForJNISymbols android.Path
+ 	embeddedJniLibs          bool
+@@ -316,7 +318,9 @@ func (a *AndroidApp) DepsMutator(ctx android.BottomUpMutatorContext) {
+ 	}
+ 
+ 	sdkDep := decodeSdkDep(ctx, android.SdkContext(a))
+-	a.usesLibrary.deps(ctx, sdkDep.hasFrameworkLibs())
++	// The compatibility libraries are for old apps, a library must not have them in its context.
++	a.usesLibrary.deps(ctx, sdkDep.hasFrameworkLibs() && !a.installedAsLibrary())
++	a.sharedLibraryApkDeps(ctx)
+ 	a.Module.deps(ctx)
+ 	if sdkDep.hasFrameworkLibs() {
+ 		a.aapt.deps(ctx, sdkDep)
+@@ -672,6 +676,11 @@ func (a *AndroidApp) shouldUncompressDex(ctx android.ModuleContext) bool {
+ 		return true
+ 	}
+ 
++	// Many apps use it, so all of them can map the same file.
++	if a.installedAsLibrary() {
++		return true
++	}
++
+ 	// Uncompress dex in APKs of privileged apps (even for unbundled builds, they may
+ 	// be preinstalled as prebuilts).
+ 	if ctx.Config().UncompressPrivAppDex() && a.Privileged() {
+@@ -803,6 +812,8 @@ func (a *AndroidApp) aaptBuildActions(ctx android.ModuleContext) {
+ 			extraLinkFlags:                 aaptLinkFlags,
+ 			aconfigTextFiles:               aconfigTextFilePaths,
+ 			usesLibrary:                    &a.usesLibrary,
++			sharedLibraryApk:               a.sharedLibraryApk,
++			includeOverlays:                a.installedAsLibrary(),
+ 		},
+ 	)
+ 
+@@ -849,6 +860,8 @@ func (a *AndroidApp) installPath(ctx android.ModuleContext) android.InstallPath
+ 	} else if ctx.ModuleName() == "org.lineageos.platform-res" {
+ 		// org.lineageos.platform-res.apk is installed as system/framework/org.lineageos.platform-res.apk
+ 		installDir = "framework"
++	} else if a.installedAsLibrary() {
++		installDir = "framework"
+ 	} else if a.Privileged() {
+ 		installDir = filepath.Join("priv-app", a.installApkName)
+ 	} else {
+@@ -1095,6 +1108,8 @@ func (a *AndroidApp) generateAndroidBuildActions(ctx android.ModuleContext) {
+ 	} else if ctx.ModuleName() == "org.lineageos.platform-res" {
+ 		// org.lineageos.platform-res.apk is installed as system/framework/org.lineageos.platform-res.apk
+ 		a.installDir = android.PathForModuleInstall(ctx, "framework")
++	} else if a.installedAsLibrary() {
++		a.installDir = android.PathForModuleInstall(ctx, "framework")
+ 	} else if a.Privileged() {
+ 		a.installDir = android.PathForModuleInstall(ctx, "priv-app", a.installApkName)
+ 	} else if ctx.InstallInTestcases() {
+@@ -1124,8 +1139,14 @@ func (a *AndroidApp) generateAndroidBuildActions(ctx android.ModuleContext) {
+ 		a.SetEnforceDefaultTargetSdkVersion(true)
+ 	}
+ 
++	a.sharedLibraryApk = findSharedLibraryApk(ctx)
++
+ 	// Process all building blocks, from AAPT to certificates.
+ 	a.aaptBuildActions(ctx)
++	if a.sharedLibraryApk != nil {
++		a.sharedLibraryApk.proguardOptions = a.proguardOptionsFile
++	}
++	a.keepOnlyUsedClasses = proptools.Bool(a.sharedLibraryApkProperties.Keep_only_used_classes)
+ 	// The decision to enforce <uses-library> checks is made before adding implicit SDK libraries.
+ 	a.usesLibrary.freezeEnforceUsesLibraries(ctx)
+ 
+@@ -1266,6 +1287,10 @@ func (a *AndroidApp) generateAndroidBuildActions(ctx android.ModuleContext) {
+ 			}
+ 		}
+ 		a.installedOutputFile = ctx.InstallFile(a.installDir, a.outputFile.Base(), a.outputFile, extraInstalledPaths...)
++		if a.installedAsLibrary() {
++			// For the class loader contexts of the apps which use it.
++			a.installFile = a.installedOutputFile
++		}
+ 	}
+ 
+ 	ctx.CheckbuildFile(a.outputFile)
+@@ -1573,6 +1598,7 @@ func (a *AndroidApp) productCharacteristicsRROManifestModuleName() string {
+ // android_app compiles sources and Android resources into an Android application package `.apk` file.
+ func AndroidAppFactory() android.Module {
+ 	module := &AndroidApp{}
++	module.AddProperties(&module.sharedLibraryApkProperties)
+ 
+ 	module.Module.dexProperties.Optimize.EnabledByDefault = true
+ 	module.Module.dexProperties.Optimize.ShrinkByDefault = true
+diff --git a/java/base.go b/java/base.go
+index d043762..de5c7da 100644
+--- a/java/base.go
++++ b/java/base.go
+@@ -606,6 +606,12 @@ type Module struct {
+ 	extraCombinedJars    android.Paths
+ 	extraDepCombinedJars android.Paths
+ 
++	// The APK with the libraries of this app, if it doesn't have its own copies of them.
++	sharedLibraryApk *sharedLibraryApk
++
++	// This is such an APK, and R8 only keeps the classes which the apps use.
++	keepOnlyUsedClasses bool
++
+ 	hiddenAPI
+ 	dexer
+ 	dexpreopter
+@@ -2130,6 +2136,16 @@ func (j *Module) compile(ctx android.ModuleContext) *JavaInfo {
+ 				classesJar:    outputFile,
+ 				jarName:       jarName,
+ 			}
++			if j.sharedLibraryApk != nil {
++				params.classesJar = j.sharedLibraryApk.removeClasses(ctx, outputFile)
++				j.sharedLibraryApk.writeReferences(ctx, params.classesJar)
++				params.flags.dexClasspath = append(slices.Clone(flags.dexClasspath),
++					j.sharedLibraryApk.classesJar)
++			}
++			if j.keepOnlyUsedClasses {
++				j.dexer.extraProguardFlagsFiles = append(j.dexer.extraProguardFlagsFiles,
++					sharedLibraryApkRules(ctx, outputFile))
++			}
+ 			if j.GetProfileGuided(ctx) && !j.EnableProfileRewriting(ctx) {
+ 				// If the app uses profile-guided optimization *without* profile rewriting, avoid
+ 				// implicitly enabling full dex optimization, as that can easily break the profile.
+diff --git a/java/shared_library_apk.go b/java/shared_library_apk.go
+new file mode 100644
+index 0000000..676e46b
+--- /dev/null
++++ b/java/shared_library_apk.go
+@@ -0,0 +1,229 @@
++package java
++
++import (
++	"path/filepath"
++	"slices"
++	"strings"
++
++	"github.com/google/blueprint"
++	"github.com/google/blueprint/proptools"
++
++	"android/soong/android"
++)
++
++// An android_app with shared_library_apk: "name" uses the static libraries of the android_app
++// "name" (which has installed_as_library: true) instead of having its own copies of them:
++//
++//   - Classes: the app still compiles against its own static_libs, but the classes which are in the
++//     other APK too aren't dexed again. The app gets a <uses-library> for it.
++//   - Resources: the resources of the libraries aren't linked again, aapt2 uses the ones of the
++//     other APK. It works like the base of a feature split, with its own package ID.
++//
++// A library is shared when the app and the other APK both have it in their static_libs, so there is
++// no second list to maintain. The app needs use_resource_processor: true (the default).
++//
++// The product configuration can do that for many apps at once, without changing their Android.bp:
++//
++//	$(call soong_config_set,shared_library_apk,name,name of the android_app)
++//	$(call soong_config_set,shared_library_apk,apps,names of the android_apps which use it)
++//
++// Names which don't exist are ignored. Two more variables are for resources which an app and a
++// shared library both have:
++//
++//   - resource_overrides: type/name of resources which an app may have too. The app uses its own one,
++//     the library the shared one. module:type/name is only for one app.
++//   - skipped_resources: android_library modules whose resources aren't linked into the apps,
++//     because the shared libraries have all of them too, just in another module.
++
++type sharedLibraryApkTagType struct {
++	blueprint.BaseDependencyTag
++}
++
++// The APK is on the system partitions, never inside of the APEX with the app.
++func (sharedLibraryApkTagType) ExcludeFromApexContents() {}
++
++var _ android.ExcludeFromApexContentsTag = sharedLibraryApkTagType{}
++
++var sharedLibraryApkTag = sharedLibraryApkTagType{}
++
++func sharedLibraryApkConfig(ctx android.BaseModuleContext, variable string) []string {
++	return strings.Fields(ctx.Config().VendorConfig("shared_library_apk").String(variable))
++}
++
++type sharedLibraryApkProperties struct {
++	// Name of an android_app with installed_as_library: true. Its static libraries are used at
++	// runtime instead of packaging them into this app.
++	Shared_library_apk *string
++
++	// Install the APK like a Java library, into the framework folder of the partition. It needs
++	// a <library> in etc/permissions.
++	Installed_as_library *bool
++
++	// R8 only keeps the classes which the apps in the product configuration use. The build finds
++	// out which ones, so all of these apps are compiled first. Needs installed_as_library and
++	// optimize.
++	Keep_only_used_classes *bool
++}
++
++// The files of the shared library APK which apps need when they are built.
++type sharedLibraryApk struct {
++	resources  android.Path
++	rTxt       android.Path
++	classesJar android.Path
++
++	// The classes in the layouts and the manifest of the app.
++	proguardOptions android.Path
++
++	// The packages of resources which are in it.
++	resPackages map[string]bool
++}
++
++func init() {
++	pctx.HostBinToolVariable("SharedLibraryApkCmd", "shared_library_apk")
++}
++
++var sharedLibraryApkRule = pctx.AndroidStaticRule("sharedLibraryApk",
++	blueprint.RuleParams{
++		Command:         "${SharedLibraryApkCmd} $mode -o $out -shared $shared $in",
++		CommandDeps:     []string{"${SharedLibraryApkCmd}"},
++		SandboxDisabled: true,
++		Restat:          true,
++	}, "mode", "shared")
++
++func (a *AndroidApp) sharedLibraryApkDeps(ctx android.BottomUpMutatorContext) {
++	name := proptools.String(a.sharedLibraryApkProperties.Shared_library_apk)
++	if name == "" && slices.Contains(sharedLibraryApkConfig(ctx, "apps"), ctx.ModuleName()) {
++		name = strings.Join(sharedLibraryApkConfig(ctx, "name"), "")
++	}
++	// An app which is built alone has to work without the APK.
++	if name == "" || (ctx.Config().UnbundledBuild() && !ctx.Config().UnbundledBuildImage()) {
++		return
++	}
++	ctx.AddVariationDependencies(nil, usesLibReqTag, name)
++	ctx.AddVariationDependencies(nil, sharedLibraryApkTag, name)
++}
++
++func (a *AndroidApp) installedAsLibrary() bool {
++	return proptools.Bool(a.sharedLibraryApkProperties.Installed_as_library)
++}
++
++func findSharedLibraryApk(ctx android.ModuleContext) *sharedLibraryApk {
++	var ret *sharedLibraryApk
++	ctx.VisitDirectDepsProxyWithTag(sharedLibraryApkTag, func(m android.ModuleProxy) {
++		dep, ok := android.OtherModuleProvider(ctx, m, JavaInfoProvider)
++		if !ok || dep.AndroidLibraryDependencyInfo == nil || len(dep.ImplementationAndResourcesJars) != 1 {
++			ctx.PropertyErrorf("shared_library_apk", "%q isn't an android_app with static_libs", ctx.OtherModuleName(m))
++			return
++		}
++		ret = &sharedLibraryApk{
++			resources:   dep.AndroidLibraryDependencyInfo.ExportPackage,
++			classesJar:  dep.ImplementationAndResourcesJars[0],
++			resPackages: make(map[string]bool),
++		}
++		for _, node := range dep.AndroidLibraryDependencyInfo.ResourcesNodeDepSet.ToList() {
++			ret.resPackages[node.resPackage.String()] = true
++			if node.resPackage.String() == ret.resources.String() {
++				ret.rTxt = node.rTxt
++			}
++		}
++	})
++	return ret
++}
++
++// Returns the packages of resources which have to be linked into the app itself.
++func (s *sharedLibraryApk) removeResPackages(ctx android.ModuleContext, packages android.Paths) android.Paths {
++	skipped := sharedLibraryApkConfig(ctx, "skipped_resources")
++	return slices.DeleteFunc(slices.Clone(packages), func(p android.Path) bool {
++		// <module>/<variant>/package-res.apk
++		module := filepath.Base(filepath.Dir(filepath.Dir(p.String())))
++		return s.resPackages[p.String()] || slices.Contains(skipped, module)
++	})
++}
++
++// Returns the flags for aapt2 to link an app against the shared resources.
++func (s *sharedLibraryApk) linkFlags(ctx android.ModuleContext) []string {
++	flags := []string{"--shared-resources " + s.resources.String()}
++	for _, name := range sharedLibraryApkConfig(ctx, "resource_overrides") {
++		if module, resource, ok := strings.Cut(name, ":"); ok {
++			if module != ctx.ModuleName() {
++				continue
++			}
++			name = resource
++		}
++		flags = append(flags, "--shared-resources-override "+name)
++	}
++	return flags
++}
++
++// Returns a R.txt with the resources of the app and the shared ones, for the R classes of the app.
++func (s *sharedLibraryApk) mergeRTxt(ctx android.ModuleContext, rTxt android.Path) android.Path {
++	out := android.PathForModuleOut(ctx, "shared_library_apk", "R.txt")
++	ctx.Build(pctx, android.BuildParams{
++		Rule:        sharedLibraryApkRule,
++		Description: "add shared resources",
++		Input:       rTxt,
++		Implicit:    s.rTxt,
++		Output:      out,
++		Args:        map[string]string{"mode": "rtxt", "shared": s.rTxt.String()},
++	})
++	return out
++}
++
++// Returns the jar without the classes which are in the shared library APK.
++func (s *sharedLibraryApk) removeClasses(ctx android.ModuleContext, jar android.Path) android.Path {
++	out := android.PathForModuleOut(ctx, "shared_library_apk", jar.Base())
++	ctx.Build(pctx, android.BuildParams{
++		Rule:        sharedLibraryApkRule,
++		Description: "remove shared classes",
++		Input:       jar,
++		Implicit:    s.classesJar,
++		Output:      out,
++		Args:        map[string]string{"mode": "classes", "shared": s.classesJar.String()},
++	})
++	return out
++}
++
++func sharedLibraryApkReferencesPath(ctx android.PathContext, app string) android.OutputPath {
++	return android.PathForOutput(ctx, "shared_library_apk", app+".txt")
++}
++
++// Writes down which classes of the shared library APK the app uses, for keep_only_used_classes. The
++// APK can't have a dependency on the apps, because they already have one on it. So the file is at a
++// place which both know.
++func (s *sharedLibraryApk) writeReferences(ctx android.ModuleContext, jar android.Path) {
++	if m, ok := ctx.Module().(android.OverridableModule); ok && m.GetOverriddenBy() != "" {
++		// It has the same code
++		return
++	}
++	if !slices.Contains(sharedLibraryApkConfig(ctx, "apps"), ctx.ModuleName()) {
++		return
++	}
++	ctx.Build(pctx, android.BuildParams{
++		Rule:        sharedLibraryApkRule,
++		Description: "find used shared classes",
++		Inputs:      android.Paths{jar, s.proguardOptions},
++		Implicit:    s.classesJar,
++		Output:      sharedLibraryApkReferencesPath(ctx, ctx.ModuleName()),
++		Args:        map[string]string{"mode": "references", "shared": s.classesJar.String()},
++	})
++}
++
++// Returns the rules for R8 to keep the classes which the apps use.
++func sharedLibraryApkRules(ctx android.ModuleContext, jar android.Path) android.Path {
++	var references android.Paths
++	for _, app := range sharedLibraryApkConfig(ctx, "apps") {
++		if ctx.OtherModuleExists(app) {
++			references = append(references, sharedLibraryApkReferencesPath(ctx, app))
++		}
++	}
++	out := android.PathForModuleOut(ctx, "shared_library_apk", "used_classes.flags")
++	ctx.Build(pctx, android.BuildParams{
++		Rule:        sharedLibraryApkRule,
++		Description: "keep used shared classes",
++		Inputs:      references,
++		Implicit:    jar,
++		Output:      out,
++		Args:        map[string]string{"mode": "rules", "shared": jar.String()},
++	})
++	return out
++}
+diff --git a/java/shared_library_apk_test.go b/java/shared_library_apk_test.go
+new file mode 100644
+index 0000000..fd13419
+--- /dev/null
++++ b/java/shared_library_apk_test.go
+@@ -0,0 +1,263 @@
++package java
++
++import (
++	"slices"
++	"strings"
++	"testing"
++
++	"github.com/google/blueprint/proptools"
++
++	"android/soong/android"
++	"android/soong/dexpreopt"
++)
++
++func TestSharedLibraryApk(t *testing.T) {
++	result := android.GroupFixturePreparers(
++		PrepareForTestWithJavaDefaultModules,
++		android.PrepareForTestWithAndroidMk,
++		android.FixtureModifyProductVariables(func(variables android.FixtureProductVariables) {
++			variables.ProductResourceOverlays = []string{"product/overlay"}
++			variables.EnforceRROTargets = []string{"*"}
++			variables.VendorVars = map[string]map[string]string{
++				"shared_library_apk": {
++					"name":               "libraries",
++					"apps":               "listed missing",
++					"resource_overrides": "color/all listed:color/listed app:color/app",
++					"skipped_resources":  "merged",
++				},
++			}
++		}),
++		android.FixtureAddFile("res/values/colors.xml", nil),
++		android.FixtureAddFile("product/overlay/res/values/colors.xml", nil),
++		android.FixtureWithRootAndroidBp(`
++			android_library {
++				name: "shared",
++				sdk_version: "current",
++				srcs: ["shared.java"],
++				use_resource_processor: true,
++			}
++
++			android_library {
++				name: "own",
++				sdk_version: "current",
++				srcs: ["own.java"],
++				static_libs: [
++					"import",
++					"shared",
++				],
++				use_resource_processor: true,
++			}
++
++			// Like androidx.window
++			android_library_import {
++				name: "import",
++				aars: ["import.aar"],
++				optional_uses_libs: ["extensions"],
++			}
++
++			java_library {
++				name: "extensions",
++				srcs: ["extensions.java"],
++				installable: true,
++			}
++
++			android_app {
++				name: "libraries",
++				platform_apis: true,
++				static_libs: [
++					"import",
++					"shared",
++				],
++				use_resource_processor: true,
++				optimize: {
++					enabled: false,
++				},
++				installed_as_library: true,
++				system_ext_specific: true,
++			}
++
++			android_app {
++				name: "app",
++				sdk_version: "current",
++				srcs: ["app.java"],
++				static_libs: ["own"],
++				use_resource_processor: true,
++				shared_library_apk: "libraries",
++			}
++
++			android_library {
++				name: "merged",
++				sdk_version: "current",
++				srcs: ["merged.java"],
++				static_libs: ["shared"],
++				use_resource_processor: false,
++			}
++
++			android_app {
++				name: "listed",
++				sdk_version: "current",
++				srcs: ["app.java"],
++				static_libs: [
++					"merged",
++					"own",
++				],
++			}
++
++			android_app {
++				name: "alone",
++				sdk_version: "current",
++				srcs: ["app.java"],
++				static_libs: ["own"],
++				use_resource_processor: true,
++			}
++		`),
++	).RunTest(t)
++
++	const intermediates = "out/soong/.intermediates/"
++	libraries := result.ModuleForTests(t, "libraries", "android_common")
++	app := result.ModuleForTests(t, "app", "android_common")
++	alone := result.ModuleForTests(t, "alone", "android_common")
++
++	// Resources
++	flags := app.Output("aapt2/package-res.apk").Args["flags"]
++	android.AssertStringDoesContain(t, "aapt2 flags", flags,
++		"--shared-resources "+intermediates+"libraries/android_common/package-res.apk")
++	android.AssertStringDoesNotContain(t, "aapt2 flags", alone.Output("aapt2/package-res.apk").Args["flags"],
++		"--shared-resources")
++	overlays := func(m android.TestingModule) []string {
++		return android.PathsRelativeToTop(m.Output("aapt2/overlay.list").Inputs)
++	}
++	sharedRes := intermediates + "shared/android_common/package-res.apk"
++	ownRes := intermediates + "own/android_common/package-res.apk"
++	android.AssertStringListContains(t, "resources", overlays(alone), sharedRes)
++	android.AssertStringListContains(t, "resources", overlays(app), ownRes)
++	android.AssertStringListDoesNotContain(t, "resources", overlays(app), sharedRes)
++
++	// From the product configuration
++	listed := result.ModuleForTests(t, "listed", "android_common")
++	listedFlags := listed.Output("aapt2/package-res.apk").Args["flags"]
++	android.AssertStringDoesContain(t, "aapt2 flags of a listed app", listedFlags,
++		"--shared-resources "+intermediates+"libraries/android_common/package-res.apk")
++	for _, name := range []string{"color/all", "color/listed"} {
++		android.AssertStringDoesContain(t, "aapt2 flags of a listed app", listedFlags, "--shared-resources-override "+name)
++	}
++	android.AssertStringDoesNotContain(t, "override of another app", listedFlags, "color/app")
++	android.AssertStringDoesContain(t, "override of an app", flags, "--shared-resources-override color/app")
++	android.AssertStringListContains(t, "resources", overlays(listed), ownRes)
++	android.AssertStringListDoesNotContain(t, "resources", overlays(listed), sharedRes)
++	android.AssertStringListDoesNotContain(t, "skipped resources", overlays(listed),
++		intermediates+"merged/android_common/package-res.apk")
++	android.AssertStringDoesContain(t, "classes of a listed app", listed.Output("shared_library_apk/listed.jar").Args["shared"],
++		intermediates+"libraries/android_common/")
++
++	hasOverlay := func(m android.TestingModule) bool {
++		return slices.ContainsFunc(overlays(m), func(f string) bool {
++			return strings.Contains(f, "product/overlay/res/")
++		})
++	}
++	android.AssertBoolEquals(t, "overlay in the shared library", true, hasOverlay(libraries))
++	android.AssertBoolEquals(t, "overlay in the app", false, hasOverlay(app))
++	hasRRO := func(m android.TestingModule) bool {
++		return len(m.Module().(*AndroidApp).RRODirsDepSet().ToList()) > 0
++	}
++	android.AssertBoolEquals(t, "RRO for the shared library", false, hasRRO(libraries))
++	android.AssertBoolEquals(t, "RRO for the app", true, hasRRO(app))
++
++	rTxt := app.Output("shared_library_apk/R.txt")
++	android.AssertStringEquals(t, "shared R.txt", intermediates+"libraries/android_common/R.txt", rTxt.Args["shared"])
++	android.AssertStringEquals(t, "R.txt for the R classes", rTxt.Output.String(),
++		app.Output("busybox/R.jar").Args["rTxt"])
++
++	// Classes
++	classes := app.Output("shared_library_apk/app.jar")
++	librariesJar := classes.Args["shared"]
++	if !strings.HasPrefix(librariesJar, intermediates+"libraries/android_common/") {
++		t.Errorf("wrong jar with the shared classes: %q", librariesJar)
++	}
++	r8 := app.Rule("r8")
++	android.AssertStringEquals(t, "r8 input", classes.Output.String(), r8.Input.String())
++	android.AssertStringDoesContain(t, "r8 libraries", r8.Args["r8Flags"], "--lib "+librariesJar)
++
++	// Runtime
++	android.AssertStringDoesContain(t, "manifest", app.Output("manifest_fixer/AndroidManifest.xml").Args["args"],
++		"--uses-library libraries")
++	android.AssertPathRelativeToTopEquals(t, "install folder",
++		"out/target/product/test_device/system_ext/framework", libraries.Module().(*AndroidApp).installDir)
++	mk := android.AndroidMkInfoForTest(t, result.TestContext, libraries.Module())
++	android.AssertStringEquals(t, "make install folder", "$(TARGET_OUT_SYSTEM_EXT_JAVA_LIBRARIES)",
++		mk.PrimaryInfo.EntryMap["LOCAL_MODULE_PATH"][0])
++	android.AssertBoolEquals(t, "uncompressed dex", true,
++		proptools.Bool(libraries.Module().(*AndroidApp).dexProperties.Uncompress_dex))
++	var context []string
++	for _, clc := range app.Module().(*AndroidApp).ClassLoaderContexts()[dexpreopt.AnySdkVersion] {
++		context = append(context, clc.Name+" "+clc.Device)
++		if clc.Name == "libraries" {
++			var subcontext []string
++			for _, sub := range clc.Subcontexts {
++				subcontext = append(subcontext, sub.Name)
++			}
++			android.AssertArrayString(t, "libraries of the shared library", []string{"extensions"}, subcontext)
++		}
++	}
++	android.AssertStringListContains(t, "class loader context", context,
++		"libraries /system_ext/framework/libraries.apk")
++}
++
++func TestSharedLibraryApkKeepOnlyUsedClasses(t *testing.T) {
++	result := android.GroupFixturePreparers(
++		PrepareForTestWithJavaDefaultModules,
++		android.FixtureModifyProductVariables(func(variables android.FixtureProductVariables) {
++			variables.VendorVars = map[string]map[string]string{
++				"shared_library_apk": {
++					"name": "libraries",
++					"apps": "app missing",
++				},
++			}
++		}),
++		android.FixtureWithRootAndroidBp(`
++			android_library {
++				name: "shared",
++				sdk_version: "current",
++				srcs: ["shared.java"],
++			}
++
++			android_app {
++				name: "libraries",
++				sdk_version: "current",
++				static_libs: ["shared"],
++				optimize: {
++					optimize: true,
++				},
++				installed_as_library: true,
++				keep_only_used_classes: true,
++			}
++
++			android_app {
++				name: "app",
++				sdk_version: "current",
++				srcs: ["app.java"],
++				static_libs: ["shared"],
++			}
++
++			override_android_app {
++				name: "override",
++				base: "app",
++			}
++		`),
++	).RunTest(t)
++
++	const references = "out/soong/shared_library_apk/app.txt"
++	libraries := result.ModuleForTests(t, "libraries", "android_common")
++	app := result.ModuleForTests(t, "app", "android_common")
++
++	appReferences := app.Output(references)
++	android.AssertStringEquals(t, "classes of the app", app.Output("shared_library_apk/app.jar").Output.String(),
++		appReferences.Inputs[0].String())
++	android.AssertStringEquals(t, "layouts of the app", "proguard.options", appReferences.Inputs[1].Base())
++
++	rules := libraries.Output("shared_library_apk/used_classes.flags")
++	android.AssertPathsRelativeToTopEquals(t, "references", []string{references}, rules.Inputs)
++	android.AssertStringDoesContain(t, "r8 flags", libraries.Rule("r8").Args["r8Flags"],
++		"-include "+rules.Output.String())
++	android.AssertStringDoesNotContain(t, "r8 flags of the app", app.Rule("r8").Args["r8Flags"], "used_classes.flags")
++}

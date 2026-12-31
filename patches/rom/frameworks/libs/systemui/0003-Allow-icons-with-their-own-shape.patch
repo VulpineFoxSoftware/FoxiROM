@@ -1,0 +1,103 @@
+Subject: [PATCH] Allow icons with their own shape
+
+For icon packs, see the patch 0004 of packages/apps/Launcher3. They can also have an animated clock.
+---
+diff --git a/iconloaderlib/src/com/android/launcher3/icons/BaseIconFactory.kt b/iconloaderlib/src/com/android/launcher3/icons/BaseIconFactory.kt
+index 1692e49..04f3c16 100644
+--- a/iconloaderlib/src/com/android/launcher3/icons/BaseIconFactory.kt
++++ b/iconloaderlib/src/com/android/launcher3/icons/BaseIconFactory.kt
+@@ -161,6 +161,14 @@ constructor(
+             )
+         }
+ 
++        if (icon is UnshapedIcon) {
++            options
++                .setWrapNonAdaptiveIcon(false)
++                .setDrawFullBleed(false)
++                .setAddShadows(false)
++                .setIconScale(1f)
++        }
++
+         // Create the bitmap first
+         val oldBounds = icon.bounds
+ 
+diff --git a/iconloaderlib/src/com/android/launcher3/icons/ClockDrawableWrapper.kt b/iconloaderlib/src/com/android/launcher3/icons/ClockDrawableWrapper.kt
+index 3b3e79b..eb3ee74 100644
+--- a/iconloaderlib/src/com/android/launcher3/icons/ClockDrawableWrapper.kt
++++ b/iconloaderlib/src/com/android/launcher3/icons/ClockDrawableWrapper.kt
+@@ -277,26 +277,43 @@ private constructor(base: AdaptiveIconDrawable, private val animationInfo: Clock
+                     ?: return null
+             val res = pm.getResourcesForApplication(appInfo)
+             val drawableId = metadata.getInt(prefix + ROUND_ICON_METADATA_KEY, 0)
+-            val drawable =
+-                res.getDrawableForDensity(drawableId, iconDpi)?.mutate() as? AdaptiveIconDrawable
+-                    ?: return null
++            return create(
++                icon = res.getDrawableForDensity(drawableId, iconDpi),
++                hourLayer = metadata.getInt(prefix + HOUR_INDEX_METADATA_KEY, INVALID_VALUE),
++                minuteLayer = metadata.getInt(prefix + MINUTE_INDEX_METADATA_KEY, INVALID_VALUE),
++                secondLayer = metadata.getInt(prefix + SECOND_INDEX_METADATA_KEY, INVALID_VALUE),
++                defaultHour = metadata.getInt(prefix + DEFAULT_HOUR_METADATA_KEY, 0),
++                defaultMinute = metadata.getInt(prefix + DEFAULT_MINUTE_METADATA_KEY, 0),
++                defaultSecond = metadata.getInt(prefix + DEFAULT_SECOND_METADATA_KEY, 0),
++            )
++        }
+ 
++        /**
++         * Creates the wrapper for an icon with one layer for each hand, or returns null if it isn't
++         * one. The default time is the one which the icon shows without any rotation.
++         */
++        fun create(
++            icon: Drawable?,
++            hourLayer: Int,
++            minuteLayer: Int,
++            secondLayer: Int,
++            defaultHour: Int,
++            defaultMinute: Int,
++            defaultSecond: Int,
++        ): ClockDrawableWrapper? {
++            val drawable = icon?.mutate() as? AdaptiveIconDrawable ?: return null
+             val foreground = drawable.foreground as? LayerDrawable ?: return null
+-            val layerCount = foreground.numberOfLayers
++            val layers = 0 until foreground.numberOfLayers
+ 
+-            fun getLayerIndex(key: String) =
+-                metadata.getInt(prefix + key, INVALID_VALUE).let {
+-                    if (it < 0 || it >= layerCount) INVALID_VALUE else it
+-                }
+             var animInfo =
+                 ClockAnimationInfo(
+-                    hourLayerIndex = getLayerIndex(HOUR_INDEX_METADATA_KEY),
+-                    minuteLayerIndex = getLayerIndex(MINUTE_INDEX_METADATA_KEY),
+-                    secondLayerIndex = getLayerIndex(SECOND_INDEX_METADATA_KEY),
+-                    defaultHour = metadata.getInt(prefix + DEFAULT_HOUR_METADATA_KEY, 0),
+-                    defaultMinute = metadata.getInt(prefix + DEFAULT_MINUTE_METADATA_KEY, 0),
+-                    defaultSecond = metadata.getInt(prefix + DEFAULT_SECOND_METADATA_KEY, 0),
+-                    baseDrawableState = drawable.constantState!!,
++                    hourLayerIndex = if (hourLayer in layers) hourLayer else INVALID_VALUE,
++                    minuteLayerIndex = if (minuteLayer in layers) minuteLayer else INVALID_VALUE,
++                    secondLayerIndex = if (secondLayer in layers) secondLayer else INVALID_VALUE,
++                    defaultHour = defaultHour,
++                    defaultMinute = defaultMinute,
++                    defaultSecond = defaultSecond,
++                    baseDrawableState = drawable.constantState ?: return null,
+                 )
+ 
+             if (DISABLE_SECONDS && animInfo.secondLayerIndex != INVALID_VALUE) {
+diff --git a/iconloaderlib/src/com/android/launcher3/icons/UnshapedIcon.kt b/iconloaderlib/src/com/android/launcher3/icons/UnshapedIcon.kt
+new file mode 100644
+index 0000000..f2c0dc1
+--- /dev/null
++++ b/iconloaderlib/src/com/android/launcher3/icons/UnshapedIcon.kt
+@@ -0,0 +1,11 @@
++/*
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++package com.android.launcher3.icons
++
++import android.graphics.drawable.Drawable
++import android.graphics.drawable.DrawableWrapper
++
++/** An icon which already has its final shape, so it gets no background, mask or shadow. */
++class UnshapedIcon(icon: Drawable) : DrawableWrapper(icon)

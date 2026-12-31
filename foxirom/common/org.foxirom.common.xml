@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+     SPDX-License-Identifier: Apache-2.0
+-->
+<permissions>
+    <!-- androidx.window looks for the dependencies in its own class loader -->
+    <library
+        name="org.foxirom.common"
+        file="/system/framework/org.foxirom.common.apk"
+        dependency="androidx.window.extensions:androidx.window.sidecar" />
+</permissions>

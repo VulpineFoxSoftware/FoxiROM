@@ -1,0 +1,152 @@
+Subject: [PATCH] Load the common libraries in the Zygote
+
+org.foxirom.common.apk has the libraries which many apps of the system share.
+The Zygote opens it and loads the classes in org.foxirom.common-preloaded-classes
+before any app starts, so all apps share this memory. Classes without a static
+initializer are initialized too, the build marks them. Otherwise every app
+writes to them later and gets its own copy of the page.
+
+Does nothing if the file doesn't exist.
+---
+diff --git a/config/Android.bp b/config/Android.bp
+index c9948c31f..84d78efb9 100644
+--- a/config/Android.bp
++++ b/config/Android.bp
+@@ -29,6 +29,12 @@ license {
+     ],
+ }
+ 
++// For the common libraries: the classes which the Zygote has initialized before
++filegroup {
++    name: "framework-preloaded-classes-list",
++    srcs: ["preloaded-classes"],
++}
++
+ prebuilt_etc {
+     name: "preloaded-classes",
+     src: "preloaded-classes",
+diff --git a/core/java/android/app/ApplicationLoaders.java b/core/java/android/app/ApplicationLoaders.java
+index 9cd99dca1..493315329 100644
+--- a/core/java/android/app/ApplicationLoaders.java
++++ b/core/java/android/app/ApplicationLoaders.java
+@@ -256,6 +256,15 @@ public class ApplicationLoaders {
+         return cached.loader;
+     }
+ 
++    /**
++     * Returns lib cached with createAndCacheNonBootclasspathSystemClassLoader, whatever its
++     * dependencies are, or null.
++     */
++    public ClassLoader getCachedNonBootclasspathSystemLib(String zip) {
++        CachedClassLoader cached = mSystemLibsCacheMap == null ? null : mSystemLibsCacheMap.get(zip);
++        return cached == null ? null : cached.loader;
++    }
++
+     /**
+      * Creates a classloader for the WebView APK and places it in the cache of loaders maintained
+      * by this class. This is used in the WebView zygote, where its presence in the cache speeds up
+diff --git a/core/java/com/android/internal/os/ZygoteInit.java b/core/java/com/android/internal/os/ZygoteInit.java
+index ccd664d12..5cbc198bd 100644
+--- a/core/java/com/android/internal/os/ZygoteInit.java
++++ b/core/java/com/android/internal/os/ZygoteInit.java
+@@ -111,6 +111,19 @@ public class ZygoteInit {
+      */
+     private static final String PRELOADED_CLASSES = "/system/etc/preloaded-classes";
+ 
++    /**
++     * The libraries which many system apps share instead of having their own copies. Only there if
++     * the ROM was built with it.
++     */
++    private static final String COMMON_LIBRARY = "/system/framework/org.foxirom.common.apk";
++
++    /**
++     * The classes in it which are worth loading before any app starts. The build adds "+" to those
++     * which can be initialized without running any code.
++     */
++    private static final String COMMON_LIBRARY_CLASSES =
++            "/system/etc/org.foxirom.common-preloaded-classes";
++
+     private static final int UNPRIVILEGED_UID = 9999;
+     private static final int UNPRIVILEGED_GID = 9999;
+ 
+@@ -475,7 +488,68 @@ public class ZygoteInit {
+                     null /*dependentPackages*/, null /*dependencies*/, false /*isNative*/));
+         }
+ 
++        final boolean hasCommonLibrary = new File(COMMON_LIBRARY).exists();
++        if (hasCommonLibrary) {
++            // The same ones as in etc/permissions/org.foxirom.common.xml, or apps won't get the
++            // cached class loader.
++            final List<SharedLibraryInfo> dependencies = new ArrayList<>();
++            for (SharedLibraryInfo lib : libs) {
++                if ("androidx.window.extensions".equals(lib.getName())
++                        || "androidx.window.sidecar".equals(lib.getName())) {
++                    dependencies.add(lib);
++                }
++            }
++            libs.add(new SharedLibraryInfo(
++                    COMMON_LIBRARY, null /*packageName*/,
++                    null /*codePaths*/, null /*name*/, 0 /*version*/,
++                    SharedLibraryInfo.TYPE_BUILTIN, null /*declaringPackage*/,
++                    null /*dependentPackages*/,
++                    dependencies.isEmpty() ? null : dependencies, false /*isNative*/));
++        }
++
+         ApplicationLoaders.getDefault().createAndCacheNonBootclasspathSystemClassLoaders(libs);
++        if (hasCommonLibrary) {
++            preloadCommonLibraryClasses();
++        }
++    }
++
++    /**
++     * Loads the classes which most of the apps with the common library use, so these apps share the
++     * memory for them. Classes with "+" are initialized too: otherwise each app does it when it uses
++     * them, and that write gives the app an own copy of the page. The others have static
++     * initializers, which must not run here: AndroidX expects to be inside of an app.
++     */
++    private static void preloadCommonLibraryClasses() {
++        final ClassLoader loader = ApplicationLoaders.getDefault()
++                .getCachedNonBootclasspathSystemLib(COMMON_LIBRARY);
++        final long startTime = SystemClock.uptimeMillis();
++        int count = 0;
++        int initialized = 0;
++        int missing = 0;
++        try (BufferedReader reader = new BufferedReader(new InputStreamReader(
++                new FileInputStream(COMMON_LIBRARY_CLASSES)))) {
++            String line;
++            while ((line = reader.readLine()) != null) {
++                if (line.isEmpty() || line.startsWith("#")) {
++                    continue;
++                }
++                final boolean initialize = line.charAt(0) == '+';
++                try {
++                    Class.forName(initialize ? line.substring(1) : line, initialize, loader);
++                    count++;
++                    if (initialize) {
++                        initialized++;
++                    }
++                } catch (ClassNotFoundException | LinkageError e) {
++                    missing++;
++                }
++            }
++        } catch (IOException e) {
++            Log.w(TAG, "Couldn't read " + COMMON_LIBRARY_CLASSES, e);
++        }
++        Log.i(TAG, "...preloaded " + count + " classes of the common library in "
++                + (SystemClock.uptimeMillis() - startTime) + "ms, initialized: " + initialized
++                + ", missing: " + missing);
+     }
+ 
+     /**
+diff --git a/core/jni/fd_utils.cpp b/core/jni/fd_utils.cpp
+index f00813c49..247e80f0d 100644
+--- a/core/jni/fd_utils.cpp
++++ b/core/jni/fd_utils.cpp
+@@ -45,6 +45,7 @@ static const char* kPathAllowlist[] = {
+         "/sys/kernel/tracing/trace_marker",
+         "/system/framework/framework-res.apk",
+         "/system/framework/org.lineageos.platform-res.apk",
++        "/system/framework/org.foxirom.common.apk",
+         "/dev/urandom",
+         "/dev/dri/renderD129", // Fixes b/31172436
+         "/dev/stune/foreground/tasks",

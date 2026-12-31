@@ -1,0 +1,63 @@
+Subject: [PATCH] Let lists disappear behind the main switch
+
+For example in the developer options: the entries came out above the switch again.
+---
+diff --git a/res/layout/settings_main_prefs.xml b/res/layout/settings_main_prefs.xml
+index ceb52eeb84..d165e3e8eb 100644
+--- a/res/layout/settings_main_prefs.xml
++++ b/res/layout/settings_main_prefs.xml
+@@ -28,7 +28,7 @@
+         android:layout_width="match_parent"
+         android:layout_height="wrap_content"/>
+ 
+-    <FrameLayout
++    <com.android.settings.widget.MainContentLayout
+         android:id="@+id/main_content"
+         android:layout_width="match_parent"
+         android:layout_height="0dp"
+diff --git a/src/com/android/settings/widget/MainContentLayout.java b/src/com/android/settings/widget/MainContentLayout.java
+new file mode 100644
+index 0000000000..6e21a1b7a9
+--- /dev/null
++++ b/src/com/android/settings/widget/MainContentLayout.java
+@@ -0,0 +1,40 @@
++/*
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++package com.android.settings.widget;
++
++import android.content.Context;
++import android.graphics.Rect;
++import android.util.AttributeSet;
++import android.view.View;
++import android.view.ViewGroup;
++import android.widget.FrameLayout;
++
++import com.android.settings.R;
++
++/**
++ * The content of a page, which goes behind the main switch above it. The theme doesn't clip views, so
++ * without this the list would come out above the switch again. It ends in the middle of the switch,
++ * because its corners are round.
++ */
++public class MainContentLayout extends FrameLayout {
++
++    public MainContentLayout(Context context, AttributeSet attrs) {
++        super(context, attrs);
++    }
++
++    @Override
++    protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
++        super.onLayout(changed, left, top, right, bottom);
++        final View switchBar = ((ViewGroup) getParent()).findViewById(R.id.switch_bar);
++        if (switchBar == null || switchBar.getVisibility() == GONE) {
++            setClipBounds(null);
++            return;
++        }
++        // Only the top: the list is also drawn behind the navigation bar
++        final int width = getWidth();
++        setClipBounds(new Rect(-width, -switchBar.getHeight() / 2, 2 * width,
++                getHeight() + getRootView().getHeight()));
++    }
++}

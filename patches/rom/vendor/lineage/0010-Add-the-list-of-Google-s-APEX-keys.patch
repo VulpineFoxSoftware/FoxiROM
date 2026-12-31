@@ -1,0 +1,42 @@
+Subject: [PATCH] Add the list of Google's APEX keys
+
+Still empty, the switch in the developer options is not available without keys.
+---
+diff --git a/config/common_mobile.mk b/config/common_mobile.mk
+index 53e8c66..68a0339 100644
+--- a/config/common_mobile.mk
++++ b/config/common_mobile.mk
+@@ -88,6 +88,10 @@ PRODUCT_PACKAGES += \
+     GooglePackageInstaller \
+     StorageManagerGoogle
+ 
++# Lets Google signed APEXes replace the ones of the ROM
++PRODUCT_PACKAGES += \
++    google-apex-keys.txt
++
+ PRODUCT_ARTIFACT_PATH_REQUIREMENT_ALLOWED_LIST += \
+     system/priv-app/DocumentsUIGoogle/% \
+     system/priv-app/GooglePackageInstaller/%
+diff --git a/google-names/Android.bp b/google-names/Android.bp
+index 8741207..711aea1 100644
+--- a/google-names/Android.bp
++++ b/google-names/Android.bp
+@@ -18,3 +18,10 @@ override_android_app {
+     base: "StorageManager",
+     package_name: "com.google.android.storagemanager",
+ }
++
++prebuilt_etc {
++    name: "google-apex-keys.txt",
++    src: "google-apex-keys.txt",
++    filename_from_src: true,
++    system_ext_specific: true,
++}
+diff --git a/google-names/google-apex-keys.txt b/google-names/google-apex-keys.txt
+new file mode 100644
+index 0000000..60d47f7
+--- /dev/null
++++ b/google-names/google-apex-keys.txt
+@@ -0,0 +1,2 @@
++# Google's APEXes which can replace the ones of the ROM, if the user allows it in the developer options.
++# <APEX name> <package name> <SHA-256 of the public key> <SHA-256 of the certificate>

@@ -1,0 +1,78 @@
+Subject: [PATCH] Let the Play Store use microG's accounts
+
+Android only lets apps with the signature of an authenticator manage its accounts. Google's Play Store expects that for
+com.google accounts, but microG has another signature. Both signatures are checked, other apps get nothing.
+---
+diff --git a/core/java/com/android/internal/content/MicrogUtils.java b/core/java/com/android/internal/content/MicrogUtils.java
+index f694b50f1..665d0ce23 100644
+--- a/core/java/com/android/internal/content/MicrogUtils.java
++++ b/core/java/com/android/internal/content/MicrogUtils.java
+@@ -66,6 +66,20 @@ public final class MicrogUtils {
+                 && signingDetails != null && signingDetails.hasCertificate(FAKE_SIGNATURE);
+     }
+ 
++    /**
++     * Whether an app may manage the accounts of an authenticator with another signature. With Google's
++     * Play services the Play Store has the same signature, so it only works with microG's account if
++     * it can do the same there. Only for the original Play Store, not for other apps by Google.
++     */
++    public static boolean canManageAccounts(@Nullable AndroidPackage authenticator,
++            @Nullable AndroidPackage caller) {
++        return authenticator != null && caller != null
++                && SERVICES_PACKAGE_NAME.equals(authenticator.getPackageName())
++                && isMicrogSigned(authenticator)
++                && COMPANION_PACKAGE_NAME.equals(caller.getPackageName())
++                && isPlayServices(caller);
++    }
++
+     /**
+      * Whether the package is FakeGSF, the ROM's empty replacement of Google Services Framework.
+      * Only true on a system partition, and never for the original.
+diff --git a/services/core/java/com/android/server/accounts/AccountManagerService.java b/services/core/java/com/android/server/accounts/AccountManagerService.java
+index 11d78dfe9..9f4145f22 100644
+--- a/services/core/java/com/android/server/accounts/AccountManagerService.java
++++ b/services/core/java/com/android/server/accounts/AccountManagerService.java
+@@ -110,6 +110,7 @@ import android.util.SparseBooleanArray;
+ import com.android.internal.R;
+ import com.android.internal.annotations.GuardedBy;
+ import com.android.internal.annotations.VisibleForTesting;
++import com.android.internal.content.MicrogUtils;
+ import com.android.internal.content.PackageMonitor;
+ import com.android.internal.messages.nano.SystemMessageProto.SystemMessage;
+ import com.android.internal.notification.SystemNotificationChannels;
+@@ -6059,8 +6060,7 @@ public class AccountManagerService
+                 if (serviceInfo.uid == callingUid) {
+                     return SIGNATURE_CHECK_UID_MATCH;
+                 }
+-                if (pmi.hasSignatureCapability(
+-                        serviceInfo.uid, callingUid, CertCapabilities.AUTH)) {
++                if (hasAuthenticatorSignature(pmi, serviceInfo, callingUid)) {
+                     return SIGNATURE_CHECK_MATCH;
+                 }
+             }
+@@ -6068,6 +6068,15 @@ public class AccountManagerService
+         return SIGNATURE_CHECK_MISMATCH;
+     }
+ 
++    // The same signature as the authenticator, or the Play Store if the authenticator is microG.
++    private static boolean hasAuthenticatorSignature(PackageManagerInternal pmi,
++            RegisteredServicesCache.ServiceInfo<AuthenticatorDescription> serviceInfo,
++            int callingUid) {
++        return pmi.hasSignatureCapability(serviceInfo.uid, callingUid, CertCapabilities.AUTH)
++                || MicrogUtils.canManageAccounts(
++                        pmi.getPackage(serviceInfo.uid), pmi.getPackage(callingUid));
++    }
++
+     // returns true for applications with the same signature as authenticator.
+     private boolean isAccountManagedByCaller(String accountType, int callingUid, int userId) {
+         if (accountType == null) {
+@@ -6100,8 +6109,7 @@ public class AccountManagerService
+         PackageManagerInternal pmi = LocalServices.getService(PackageManagerInternal.class);
+         for (RegisteredServicesCache.ServiceInfo<AuthenticatorDescription> serviceInfo :
+                 serviceInfos) {
+-            if (isOtherwisePermitted || pmi.hasSignatureCapability(
+-                    serviceInfo.uid, callingUid, CertCapabilities.AUTH)) {
++            if (isOtherwisePermitted || hasAuthenticatorSignature(pmi, serviceInfo, callingUid)) {
+                 managedAccountTypes.add(serviceInfo.type.type);
+             }
+         }

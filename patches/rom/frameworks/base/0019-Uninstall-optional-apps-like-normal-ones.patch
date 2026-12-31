@@ -1,0 +1,112 @@
+Subject: [PATCH] Uninstall optional apps like normal ones
+
+The uninstall dialog and app stores could not do it, only the setup wizard.
+---
+diff --git a/core/java/com/android/internal/content/OptionalApps.java b/core/java/com/android/internal/content/OptionalApps.java
+new file mode 100644
+index 0000000..6af8015
+--- /dev/null
++++ b/core/java/com/android/internal/content/OptionalApps.java
+@@ -0,0 +1,74 @@
++/*
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++package com.android.internal.content;
++
++import android.annotation.NonNull;
++import android.annotation.Nullable;
++import android.util.ArraySet;
++import android.util.Slog;
++import android.util.Xml;
++
++import com.android.internal.util.XmlUtils;
++
++import org.xmlpull.v1.XmlPullParser;
++import org.xmlpull.v1.XmlPullParserException;
++
++import java.io.IOException;
++import java.io.InputStream;
++import java.nio.file.Files;
++import java.nio.file.Path;
++import java.util.Collections;
++import java.util.Set;
++
++/**
++ * The system apps which the user can install and uninstall like normal apps. The setup wizard and
++ * UserSystemPackageInstaller read the same list.
++ *
++ * @hide
++ */
++public final class OptionalApps {
++    private static final String TAG = "OptionalApps";
++
++    private static final Path LIST = Path.of("/product/etc/sysconfig/foxirom-components.xml");
++
++    // The file is on a read-only partition
++    @Nullable private static volatile Set<String> sPackages;
++
++    private OptionalApps() {}
++
++    public static boolean contains(@Nullable String packageName) {
++        Set<String> packages = sPackages;
++        if (packages == null) {
++            packages = readPackages();
++            sPackages = packages;
++        }
++        return packages.contains(packageName);
++    }
++
++    @NonNull
++    private static Set<String> readPackages() {
++        if (!Files.exists(LIST)) {
++            return Collections.emptySet();
++        }
++        final Set<String> packages = new ArraySet<>();
++        try (InputStream input = Files.newInputStream(LIST)) {
++            final XmlPullParser parser = Xml.newPullParser();
++            parser.setInput(input, null);
++            XmlUtils.beginDocument(parser, "config");
++            while (true) {
++                XmlUtils.nextElement(parser);
++                if (parser.getEventType() == XmlPullParser.END_DOCUMENT) {
++                    return packages;
++                }
++                if ("install-in-user-type".equals(parser.getName())) {
++                    packages.add(parser.getAttributeValue(null, "package"));
++                }
++            }
++        } catch (IOException | XmlPullParserException e) {
++            Slog.e(TAG, "Can't read " + LIST, e);
++            return Collections.emptySet();
++        }
++    }
++}
+diff --git a/services/core/java/com/android/server/pm/DeletePackageHelper.java b/services/core/java/com/android/server/pm/DeletePackageHelper.java
+index 851bd60..65a64be 100644
+--- a/services/core/java/com/android/server/pm/DeletePackageHelper.java
++++ b/services/core/java/com/android/server/pm/DeletePackageHelper.java
+@@ -66,6 +66,7 @@ import android.util.SparseArray;
+ import android.util.SparseBooleanArray;
+ 
+ import com.android.internal.annotations.GuardedBy;
++import com.android.internal.content.OptionalApps;
+ import com.android.internal.util.ArrayUtils;
+ import com.android.internal.util.Preconditions;
+ import com.android.server.LocalServices;
+@@ -154,6 +155,15 @@ final class DeletePackageHelper {
+                 return PackageManager.DELETE_FAILED_INTERNAL_ERROR;
+             }
+ 
++            if (!removedBySystem && removeUser != USER_ALL
++                    && PackageManagerServiceUtils.isSystemApp(uninstalledPs)
++                    && !PackageManagerServiceUtils.isUpdatedSystemApp(uninstalledPs)
++                    && OptionalApps.contains(packageName)) {
++                // The user can uninstall it like a normal app. If it has an update, only that is
++                // removed first, like for all system apps.
++                deleteFlags |= PackageManager.DELETE_SYSTEM_APP;
++            }
++
+             if (PackageManagerServiceUtils.isUpdatedSystemApp(uninstalledPs)
+                     && ((deleteFlags & PackageManager.DELETE_SYSTEM_APP) == 0)) {
+                 UserInfo userInfo = mUserManagerInternal.getUserInfo(userId);

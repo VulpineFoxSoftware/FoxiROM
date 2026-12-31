@@ -1,0 +1,545 @@
+Subject: [PATCH] Don't let kapt read the code inside of functions
+
+kapt makes Java stubs of the Kotlin files for annotation processors like
+Dagger. It only needs the declarations, but spent about a third of its
+time on the code inside of functions. kotlin_body_stripper replaces that
+code with TODO() first. The stubs are the same for all 44 modules of the
+emulator build. If kapt fails, it tries again with the real files.
+
+It also starts faster now, without the preloader of kotlinc and with a CDS
+archive, and uses the parallel GC.
+
+The stubs no longer contain the positions in the source files, so the
+annotation processors don't have to run again if only code changed.
+---
+diff --git a/cmd/kotlin_body_stripper/Android.bp b/cmd/kotlin_body_stripper/Android.bp
+new file mode 100644
+index 0000000..c064b06
+--- /dev/null
++++ b/cmd/kotlin_body_stripper/Android.bp
+@@ -0,0 +1,9 @@
++package {
++    default_applicable_licenses: ["Android-Apache-2.0"],
++}
++
++blueprint_go_binary {
++    name: "kotlin_body_stripper",
++    srcs: ["kotlin_body_stripper.go"],
++    testSrcs: ["kotlin_body_stripper_test.go"],
++}
+diff --git a/cmd/kotlin_body_stripper/kotlin_body_stripper.go b/cmd/kotlin_body_stripper/kotlin_body_stripper.go
+new file mode 100644
+index 0000000..c4964bf
+--- /dev/null
++++ b/cmd/kotlin_body_stripper/kotlin_body_stripper.go
+@@ -0,0 +1,314 @@
++// SPDX-License-Identifier: Apache-2.0
++
++// kotlin_body_stripper makes copies of Kotlin files for kapt, without the code inside of functions.
++//
++// kapt only needs the declarations to make its Java stubs, but still finds out the types of all code in the functions,
++// and looks for errors in it. kotlinc does the same again later. Everything else stays at the same place in the file.
++//
++// Functions stay as they are if their code can change the stubs, or if this isn't sure about it.
++package main
++
++import (
++	"fmt"
++	"os"
++	"path/filepath"
++	"regexp"
++	"strings"
++	"unicode"
++	"unicode/utf8"
++)
++
++// scanner knows enough of Kotlin to find the end of strings, comments and blocks.
++type scanner struct{ s string }
++
++func isIdent(r rune) bool { return r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r) }
++
++// next returns the end of the token at i. Strings and comments are one token.
++func (k scanner) next(i int) int {
++	s := k.s
++	switch {
++	case strings.HasPrefix(s[i:], "//"):
++		if j := strings.IndexByte(s[i:], '\n'); j >= 0 {
++			return i + j
++		}
++		return len(s)
++	case strings.HasPrefix(s[i:], "/*"):
++		depth := 1
++		for i += 2; i < len(s) && depth > 0; {
++			if strings.HasPrefix(s[i:], "/*") {
++				depth++
++				i += 2
++			} else if strings.HasPrefix(s[i:], "*/") {
++				depth--
++				i += 2
++			} else {
++				i++
++			}
++		}
++		return i
++	case strings.HasPrefix(s[i:], `"""`):
++		for i += 3; i < len(s); {
++			if strings.HasPrefix(s[i:], `"""`) {
++				for i += 3; i < len(s) && s[i] == '"'; i++ {
++				}
++				return i
++			} else if strings.HasPrefix(s[i:], "${") {
++				i = k.block(i + 1)
++			} else {
++				i++
++			}
++		}
++		return i
++	case s[i] == '"':
++		for i++; i < len(s); {
++			switch {
++			case s[i] == '\\':
++				i = min(i+2, len(s))
++			case s[i] == '"':
++				return i + 1
++			case strings.HasPrefix(s[i:], "${"):
++				i = k.block(i + 1)
++			default:
++				i++
++			}
++		}
++		return len(s)
++	case s[i] == '\'':
++		for i++; i < len(s) && s[i] != '\''; i++ {
++			if s[i] == '\\' {
++				i++
++			}
++		}
++		return min(i+1, len(s))
++	case s[i] == '`':
++		return i + 2 + strings.IndexByte(s[i+1:], '`')
++	}
++	r, n := utf8.DecodeRuneInString(s[i:])
++	if !isIdent(r) {
++		return i + n
++	}
++	for i < len(s) {
++		r, n := utf8.DecodeRuneInString(s[i:])
++		if !isIdent(r) {
++			break
++		}
++		i += n
++	}
++	return i
++}
++
++// block returns the end of the block which starts with the bracket at i.
++func (k scanner) block(i int) int {
++	depth := 0
++	for i < len(k.s) {
++		switch k.s[i] {
++		case '(', '[', '{':
++			depth++
++		case ')', ']', '}':
++			depth--
++		}
++		i = k.next(i)
++		if depth == 0 {
++			return i
++		}
++	}
++	return i
++}
++
++// skip returns the start of the next token after spaces and comments, and if there is a new line before it.
++func (k scanner) skip(i int) (int, bool) {
++	nl := false
++	for i < len(k.s) {
++		c := k.s[i]
++		if c == '\n' {
++			nl = true
++			i++
++		} else if c == ' ' || c == '\t' || c == '\r' {
++			i++
++		} else if strings.HasPrefix(k.s[i:], "//") || strings.HasPrefix(k.s[i:], "/*") {
++			i = k.next(i)
++		} else {
++			break
++		}
++	}
++	return i, nl
++}
++
++// body returns the start of the body in braces of the function after "fun", or -1.
++func (k scanner) body(i int) int {
++	params, arrow, prev := false, false, ""
++	for {
++		j, nl := k.skip(i)
++		if j >= len(k.s) {
++			return -1
++		}
++		e := k.next(j)
++		t := k.s[j:e]
++		if prev == "" && t == "interface" {
++			return -1
++		}
++		if nl && params && !strings.Contains("{=:.<>,-&?", t[:1]) && t != "where" && !strings.Contains(":,.<&", prev[len(prev)-1:]) && !arrow {
++			return -1
++		}
++		switch t {
++		case "{":
++			return j
++		case "=", "}", ";", ")", "]":
++			return -1
++		case "(", "[":
++			e = k.block(j)
++			params = params || t == "("
++		}
++		arrow = prev == "-" && t == ">"
++		prev, i = t, e
++	}
++}
++
++// has returns if one of the words is in the code.
++func (k scanner) has(i, end int, words ...string) bool {
++	for i < end {
++		e := k.next(i)
++		for _, w := range words {
++			if k.s[i:e] == w {
++				return true
++			}
++		}
++		i = e
++	}
++	return false
++}
++
++const todo = "TODO()"
++
++// blank replaces the code with TODO(), which fits to every return type, and spaces.
++func blank(body string) string {
++	b := []byte{}
++	for _, r := range body {
++		if r == '\n' || r == '\r' {
++			b = append(b, byte(r))
++		} else if r > 0xffff {
++			b = append(b, ' ', ' ')
++		} else {
++			b = append(b, ' ')
++		}
++	}
++	j := strings.Index(string(b), "      ")
++	if j < 0 {
++		return body
++	}
++	copy(b[j:], todo)
++	return string(b)
++}
++
++// constructorAhead matches a primary constructor which starts on the line after the name of the class.
++var constructorAhead = regexp.MustCompile(`^(?:(?:@[\w.]+(?:\([^()]*\))?|private|protected|internal|public)\s+)*constructor\b`)
++
++// classBody returns the start of the body of the class, interface or object after the keyword, or -1.
++func (k scanner) classBody(i int) int {
++	prev := ""
++	for {
++		j, nl := k.skip(i)
++		if j >= len(k.s) {
++			return -1
++		}
++		e := k.next(j)
++		t := k.s[j:e]
++		if nl && prev != "" && !strings.Contains("{:.<>,(&?", t[:1]) && t != "where" &&
++			!strings.Contains(":,.<&", prev[len(prev)-1:]) && !constructorAhead.MatchString(k.s[j:]) {
++			return -1
++		}
++		switch t {
++		case "{":
++			return j
++		case "=", "}", ";", ")", "]", "by":
++			return -1
++		case "(", "[":
++			e = k.block(j)
++		}
++		prev, i = t, e
++	}
++}
++
++// strip only looks at functions of files and classes. The code inside of others can change the type of a property, for
++// example "val x = callbackFlow { register(object : Callback { override fun onChange() { trySend(1) } }) }".
++func strip(s string) string {
++	k := scanner{s}
++	var out strings.Builder
++	last := 0
++	prev := ""
++	for i := 0; i < len(s); {
++		if i, _ = k.skip(i); i >= len(s) {
++			break
++		}
++		e := k.next(i)
++		t := s[i:e]
++		switch t {
++		case "fun":
++			if prev == "=" {
++				break
++			}
++			if b := k.body(e); b >= 0 {
++				end := k.block(b)
++				// Contracts and delegated variables are visible in the stubs
++				if !k.has(b, end, "contract", "by") {
++					out.WriteString(s[last : b+1])
++					out.WriteString(blank(s[b+1 : end-1]))
++					last = end - 1
++				}
++				e = end
++			}
++		case "class", "interface", "object":
++			if prev == ":" || prev == "." || prev == "=" {
++				break
++			}
++			if j, _ := k.skip(e); t == "object" && prev != "companion" && (j >= len(s) || s[j] == ':' || s[j] == '{') {
++				break
++			}
++			if b := k.classBody(e); b >= 0 {
++				// Continue inside of it
++				e = b + 1
++			}
++		case "{", "(", "[":
++			e = k.block(i)
++		}
++		prev, i = t, e
++	}
++	out.WriteString(s[last:])
++	return out.String()
++}
++
++func main() {
++	if len(os.Args) != 3 {
++		fmt.Fprintln(os.Stderr, "usage: kotlin_body_stripper <output dir> <list of source files>")
++		os.Exit(1)
++	}
++	if err := run(os.Args[1], os.Args[2]); err != nil {
++		fmt.Fprintln(os.Stderr, "kotlin_body_stripper:", err)
++		os.Exit(1)
++	}
++}
++
++// run prints the list of source files with the copies instead of the Kotlin files.
++func run(dir, listFile string) error {
++	list, err := os.ReadFile(listFile)
++	if err != nil {
++		return err
++	}
++	for _, file := range strings.Fields(string(list)) {
++		if strings.HasSuffix(file, ".kt") {
++			src, err := os.ReadFile(file)
++			if err != nil {
++				return err
++			}
++			file = filepath.Join(dir, file)
++			if err := os.MkdirAll(filepath.Dir(file), 0o777); err != nil {
++				return err
++			}
++			if err := os.WriteFile(file, []byte(strip(string(src))), 0o666); err != nil {
++				return err
++			}
++		}
++		fmt.Println(file)
++	}
++	return nil
++}
+diff --git a/cmd/kotlin_body_stripper/kotlin_body_stripper_test.go b/cmd/kotlin_body_stripper/kotlin_body_stripper_test.go
+new file mode 100644
+index 0000000..3239b1b
+--- /dev/null
++++ b/cmd/kotlin_body_stripper/kotlin_body_stripper_test.go
+@@ -0,0 +1,39 @@
++// SPDX-License-Identifier: Apache-2.0
++
++package main
++
++import (
++	"strings"
++	"testing"
++)
++
++func TestStrip(t *testing.T) {
++	// Everything with "gone" has to disappear, and everything else has to stay
++	const src = "@Module abstract class A<T : Any>\n@Inject constructor(private val x: () -> Unit = { keep() }) : B(x), C {\n" +
++		"    abstract fun f(): Set<Int>\n\n" +
++		"    companion object {\n        fun g(a: String = \"${if (b) \"}\" else \"\"}\"): (Int) ->\n            Unit { gone(\"}\", '}', \"\"\"\"}\"\"\") /* } */ }\n    }\n" +
++		"    val y = callbackFlow { o(object : D { override fun h() { keep(1) } }) }\n" +
++		"    fun <T> `a b`(): T where T : D {\n        return gone\n    }\n" +
++		"    fun e() = keep(2)\n    fun c() { contract { keep(3) } }\n    var z: Int\n        get() { return keep(4) }\n" +
++		"    fun interface I { fun i(): Int }\n    fun u() { é.gone(\"é\") }\n}\n" +
++		"class E\nprivate class F constructor(val a: Int) { fun k() { gone(1) } }\nfun String.l(): Int { return gone }\n"
++	got := strip(src)
++	if strings.Contains(got, "gone") {
++		t.Errorf("not all code was removed:\n%s", got)
++	}
++	if n := strings.Count(got, "TODO()"); n != 5 {
++		t.Errorf("expected 5 stripped functions, got %d:\n%s", n, got)
++	}
++	if strings.Count(got, "keep") != strings.Count(src, "keep") {
++		t.Errorf("too much was removed:\n%s", got)
++	}
++	a, b := strings.Split(src, "\n"), strings.Split(got, "\n")
++	if len(a) != len(b) {
++		t.Fatalf("expected %d lines, got %d", len(a), len(b))
++	}
++	for i := range a {
++		if len([]rune(a[i])) != len([]rune(b[i])) {
++			t.Errorf("line %d has another length: %q, %q", i+1, a[i], b[i])
++		}
++	}
++}
+diff --git a/java/config/config.go b/java/config/config.go
+index 9ccbc0e..43d6c48 100644
+--- a/java/config/config.go
++++ b/java/config/config.go
+@@ -188,6 +188,7 @@ func init() {
+ 	pctx.HostBinToolVariable("MergeZipsCmd", "merge_zips")
+ 	pctx.HostBinToolVariable("Zip2ZipCmd", "zip2zip")
+ 	pctx.HostBinToolVariable("ZipSyncCmd", "zipsync")
++	pctx.HostBinToolVariable("KotlinBodyStripperCmd", "kotlin_body_stripper")
+ 	pctx.HostBinToolVariable("SplitZipCmd", "split_zips")
+ 	pctx.HostBinToolVariable("ApiCheckCmd", "apicheck")
+ 	pctx.HostBinToolVariable("D8Cmd", "d8")
+diff --git a/java/config/kotlin.go b/java/config/kotlin.go
+index 48a25ee..1792878 100644
+--- a/java/config/kotlin.go
++++ b/java/config/kotlin.go
+@@ -35,6 +35,9 @@ func init() {
+ 	pctx.VariableFunc("KotlincAotCache", func(ctx android.PackageVarContext) string {
+ 		return ctx.Config().SoongOutDir() + "/kotlinc.aot"
+ 	})
++	pctx.VariableFunc("KaptCdsArchive", func(ctx android.PackageVarContext) string {
++		return ctx.Config().SoongOutDir() + "/kapt.jsa"
++	})
+ 	pctx.SourcePathVariable("KotlinCompilerJar", "external/kotlinc/lib/kotlin-compiler.jar")
+ 	pctx.SourcePathVariable("KotlinPreloaderJar", "external/kotlinc/lib/kotlin-preloader.jar")
+ 	pctx.SourcePathVariable("KotlinReflectJar", "external/kotlinc/lib/kotlin-reflect.jar")
+diff --git a/java/kotlin.go b/java/kotlin.go
+index 1efb06a..c89623a 100644
+--- a/java/kotlin.go
++++ b/java/kotlin.go
+@@ -80,6 +80,36 @@ var kotlincAotCache = pctx.AndroidStaticRule("kotlincAotCache",
+ 	},
+ 	"workDir")
+ 
++const kaptJavaFlags = `${config.KaptSuppressJDK9Warnings} ${config.KotlincSuppressJDK9Warnings} ` +
++	`${config.JavacHeapFlags} -J-XX:+UseParallelGC -J-XX:TieredStopAtLevel=1` + kotlinCodeCacheFlag
++
++// The same for kapt. It needs Java 21, which can only save the loaded classes.
++var kaptCdsArchive = pctx.AndroidStaticRule("kaptCdsArchive",
++	blueprint.RuleParams{
++		Command: `rm -rf "$workDir" "$out" && mkdir -p "$workDir" && ` +
++			`{ ${config.KotlincScript} ${config.JavaCmd} ` + kaptJavaFlags + `-J-XX:ArchiveClassesAtExit=$out ` +
++			`-no-stdlib -classpath ${config.KotlinStdlibJar} ` +
++			`-Xplugin=${config.KotlinKaptJar} ` +
++			`-P plugin:org.jetbrains.kotlin.kapt3:sources="$workDir/sources" ` +
++			`-P plugin:org.jetbrains.kotlin.kapt3:classes="$workDir/classes" ` +
++			`-P plugin:org.jetbrains.kotlin.kapt3:stubs="$workDir/stubs" ` +
++			`-P plugin:org.jetbrains.kotlin.kapt3:correctErrorTypes=true ` +
++			`-P plugin:org.jetbrains.kotlin.kapt3:aptMode=stubs ` +
++			`-P plugin:org.jetbrains.kotlin.kapt3:apclasspath=${config.KotlinStdlibJar} ` +
++			`-P plugin:org.jetbrains.kotlin.kapt3:processors=none ` +
++			`-d "$workDir/out" $in > "$workDir/log" 2>&1 || { cat "$workDir/log"; exit 1; }; } && ` +
++			`rm -rf "$workDir"`,
++		CommandDeps: []string{
++			"${config.KotlincScript}",
++			"${config.JavaCmd}",
++			"${config.KotlinCompilerJar}",
++			"${config.KotlinStdlibJar}",
++			"${config.KotlinKaptJar}",
++		},
++		SandboxDisabled: true,
++	},
++	"workDir")
++
+ func init() {
+ 	android.RegisterParallelSingletonType("kotlinc_aot_cache", func() android.Singleton {
+ 		return &kotlincAotCacheSingleton{}
+@@ -107,6 +137,15 @@ func (*kotlincAotCacheSingleton) GenerateBuildActions(ctx android.SingletonConte
+ 			"workDir": android.PathForOutput(ctx, "kotlinc-aot").String(),
+ 		},
+ 	})
++	ctx.Build(pctx, android.BuildParams{
++		Rule:        kaptCdsArchive,
++		Description: "kapt CDS archive",
++		Output:      android.PathForOutput(ctx, "kapt.jsa"),
++		Inputs:      android.PathsForSource(ctx, srcs),
++		Args: map[string]string{
++			"workDir": android.PathForOutput(ctx, "kapt-cds").String(),
++		},
++	})
+ }
+ 
+ var nonIncKotlinCmd = `rm -rf "$classesDir" "$headerClassesDir" "$srcJarDir" "$kotlinBuildFile" "$emptyDir" && ` +
+@@ -597,6 +636,8 @@ var kspProcessingRule = pctx.AndroidRemoteStaticRule("ksp", android.RemoteRuleSu
+ 	"commonSrcRootArg", "kotlinSrcJarOutputFile", "resJarOutputFile", "classJarOutputFile",
+ 	"newStateFile", "priorStateFile", "sourceDeltaFile")
+ 
++// kapt gets copies of the Kotlin files without the code inside of functions, see kotlin_body_stripper. If that doesn't
++// work, it gets the real files. This also shows errors for the right file.
+ var kaptStubs = pctx.AndroidRemoteStaticRule("kaptStubs", android.RemoteRuleSupports{},
+ 	blueprint.RuleParams{
+ 		Command: `rm -rf "$srcJarDir" "$kotlinBuildFile" "$kaptDir" && ` +
+@@ -604,12 +645,12 @@ var kaptStubs = pctx.AndroidRemoteStaticRule("kaptStubs", android.RemoteRuleSupp
+ 			// Only include java files in our src jar, so don't use kotlinZipSyncCmd
+ 			`${config.ZipSyncCmd} -d $srcJarDir -l $srcJarDir/list -f "*.java" $srcJars && ` +
+ 			`${config.FindInputDeltaCmd} --template '' --target "$out" --inputs_file "$out.rsp" && ` +
++			`kapt() { ` +
+ 			`${config.GenKotlinBuildFileCmd} --classpath "$classpath" $friendPathsArg --name "$name"` +
+-			` --srcs "$out.rsp" --srcs "$srcJarDir/list"` +
++			` --srcs "$$1" --srcs "$srcJarDir/list"` +
+ 			` $commonSrcFilesArg --out "$kotlinBuildFile" && ` +
+-			`${config.KotlincCmd} ${config.KotlincGlobalFlags} ` +
+-			`${config.KaptSuppressJDK9Warnings} ${config.KotlincSuppressJDK9Warnings} ` +
+-			`${config.JavacHeapFlags} -J-XX:TieredStopAtLevel=1` + kotlinCodeCacheFlag + `$kotlincFlags ` +
++			`${config.KotlincScript} ${config.JavaCmd} ${config.KotlincGlobalFlags} ` +
++			kaptJavaFlags + `-J-XX:SharedArchiveFile=${config.KaptCdsArchive} $kotlincFlags ` +
+ 			`-Xplugin=${config.KotlinKaptJar} ` +
+ 			`-P plugin:org.jetbrains.kotlin.kapt3:sources=$kaptDir/sources ` +
+ 			`-P plugin:org.jetbrains.kotlin.kapt3:classes=$kaptDir/classes ` +
+@@ -619,12 +660,20 @@ var kaptStubs = pctx.AndroidRemoteStaticRule("kaptStubs", android.RemoteRuleSupp
+ 			`-P plugin:org.jetbrains.kotlin.kapt3:javacArguments=$encodedJavacFlags ` +
+ 			`$kaptProcessorPath ` +
+ 			`$kaptProcessor ` +
+-			`-Xbuild-file=$kotlinBuildFile && ` +
++			`-Xbuild-file=$kotlinBuildFile; } && ` +
++			`${config.KotlinBodyStripperCmd} "$kaptDir/srcs" "$out.rsp" > "$kaptDir/srcs.list" && ` +
++			`{ kapt "$kaptDir/srcs.list" > "$kaptDir/log" 2>&1 || ` +
++			`{ rm -rf "$kaptDir/stubs" && kapt "$out.rsp"; }; } && ` +
++			// Only for error messages of kapt. They change with every line of code, the stubs don't.
++			`find "$kaptDir/stubs" -name "*.kapt_metadata" -delete && ` +
+ 			`${config.SoongZipCmd} -jar -write_if_changed -o $out -C $kaptDir/stubs -D $kaptDir/stubs && ` +
+-			`rm -rf "$srcJarDir"`,
++			`rm -rf "$srcJarDir" "$kaptDir/srcs"`,
+ 		CommandDeps: []string{
+ 			"${config.FindInputDeltaCmd}",
+-			"${config.KotlincCmd}",
++			"${config.KotlinBodyStripperCmd}",
++			"${config.KotlincScript}",
++			"${config.KaptCdsArchive}",
++			"${config.JavaCmd}",
+ 			"${config.KotlinCompilerJar}",
+ 			"${config.KotlinKaptJar}",
+ 			"${config.GenKotlinBuildFileCmd}",
+diff --git a/scripts/kotlinc.sh b/scripts/kotlinc.sh
+index d18be36..2bb633c 100755
+--- a/scripts/kotlinc.sh
++++ b/scripts/kotlinc.sh
+@@ -19,7 +19,10 @@ for arg in "$@"; do
+   esac
+ done
+ 
+-# These flags only avoid warnings. The adapters are a small part of the AOT cache, which has a bug in Java 25.
+-exec "$java" --enable-native-access=ALL-UNNAMED --sun-misc-unsafe-memory-access=allow \
+-  -XX:+UnlockDiagnosticVMOptions -XX:-AOTAdapterCaching "${java_args[@]}" \
++if [[ "$java" == */jdk25/* ]]; then
++  # These flags only avoid warnings. The adapters are a small part of the AOT cache, which has a bug in Java 25.
++  java_args=(--enable-native-access=ALL-UNNAMED --sun-misc-unsafe-memory-access=allow
++    -XX:+UnlockDiagnosticVMOptions -XX:-AOTAdapterCaching "${java_args[@]}")
++fi
++exec "$java" "${java_args[@]}" \
+   -cp external/kotlinc/lib/kotlin-compiler.jar org.jetbrains.kotlin.cli.jvm.K2JVMCompiler "${kotlin_args[@]}"

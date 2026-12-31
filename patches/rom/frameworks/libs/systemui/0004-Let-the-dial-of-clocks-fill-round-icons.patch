@@ -1,0 +1,263 @@
+Subject: [PATCH] Let the dial of clocks fill round icons
+
+Google's clock has a round dial on a white background, which looks like a thick outline in a round icon. If a clock has
+such a dial, the background is now drawn larger until the dial fills the circle. Small dials, which would have to grow
+too much, keep a thin outline. The hands grow less than the background, for Google's clock they then have the same length
+as the ones of the LineageOS clock. Other shapes, themed icons and icon packs stay the same.
+---
+diff --git a/iconloaderlib/src/com/android/launcher3/icons/ClockDrawableWrapper.kt b/iconloaderlib/src/com/android/launcher3/icons/ClockDrawableWrapper.kt
+index eb3ee74..9e1c50b 100644
+--- a/iconloaderlib/src/com/android/launcher3/icons/ClockDrawableWrapper.kt
++++ b/iconloaderlib/src/com/android/launcher3/icons/ClockDrawableWrapper.kt
+@@ -36,15 +36,28 @@ import com.android.launcher3.icons.FastBitmapDrawableDelegate.Companion.drawShad
+ import com.android.launcher3.icons.FastBitmapDrawableDelegate.DelegateFactory
+ import com.android.launcher3.icons.GraphicsUtils.getColorMultipliedFilter
+ import com.android.launcher3.icons.GraphicsUtils.resizeToContentSize
++import com.android.launcher3.icons.ShapeRenderer.CircleRenderer
+ import java.util.Calendar
+ import java.util.TimeZone
+ import java.util.concurrent.TimeUnit.MINUTES
++import kotlin.math.PI
++import kotlin.math.abs
++import kotlin.math.cos
++import kotlin.math.hypot
++import kotlin.math.max
++import kotlin.math.min
++import kotlin.math.roundToInt
++import kotlin.math.sin
+ 
+ /**
+  * Wrapper over [AdaptiveIconDrawable] to intercept icon flattening logic for dynamic clock icons
+  */
+ class ClockDrawableWrapper
+-private constructor(base: AdaptiveIconDrawable, private val animationInfo: ClockAnimationInfo) :
++private constructor(
++    base: AdaptiveIconDrawable,
++    private val animationInfo: ClockAnimationInfo,
++    private val fillCircle: Boolean,
++) :
+     AdaptiveIconDrawable(base.background, base.foreground), Extender {
+ 
+     override fun getMonochrome(): Drawable? {
+@@ -57,22 +70,110 @@ private constructor(base: AdaptiveIconDrawable, private val animationInfo: Clock
+ 
+     override fun getUpdatedBitmapInfo(info: BitmapInfo, factory: BaseIconFactory): BitmapInfo {
+         val bitmapSize = factory.iconBitmapSize
+-        val flattenBG =
+-            BitmapRenderer.createHardwareBitmap(bitmapSize, bitmapSize) {
+-                val drawable = AdaptiveIconDrawable(background.constantState!!.newDrawable(), null)
+-                drawable.setBounds(0, 0, bitmapSize, bitmapSize)
+-                it.drawColor(Color.BLACK)
+-                drawable.background?.draw(it)
+-            }
++        val dialScale = if (fillCircle) getDialScale() else null
+         return info.copy(
+             delegateFactory =
+                 animationInfo.copy(
+                     themeFgColor = NO_COLOR,
+-                    shader = BitmapShader(flattenBG, CLAMP, CLAMP),
++                    shader = createBackgroundShader(bitmapSize, 1f),
++                    dialShader = dialScale?.let { createBackgroundShader(bitmapSize, it.background) },
++                    dialHandsScale = dialScale?.hands ?: 1f,
+                 )
+         )
+     }
+ 
++    private fun createBackgroundShader(size: Int, scale: Float) =
++        BitmapShader(
++            BitmapRenderer.createHardwareBitmap(size, size) { drawBackground(it, size, scale) },
++            CLAMP,
++            CLAMP,
++        )
++
++    private fun drawBackground(canvas: Canvas, size: Int, scale: Float) {
++        val drawable = AdaptiveIconDrawable(background.constantState!!.newDrawable(), null)
++        drawable.setBounds(0, 0, size, size)
++        canvas.drawColor(Color.BLACK)
++        if (scale != 1f) {
++            // AdaptiveIconDrawable rounds the position and size of its layers down
++            val layer = drawable.background.bounds
++            val exactSize = size * (1 + 2 * getExtraInsetFraction())
++            canvas.translate(size / 2f, size / 2f)
++            canvas.scale(scale * exactSize / layer.width(), scale * exactSize / layer.height())
++            canvas.translate(-layer.exactCenterX(), -layer.exactCenterY())
++        }
++        drawable.background?.draw(canvas)
++    }
++
++    /**
++     * Some clocks have a round dial on a background with one color, for example the one by Google.
++     * In a round icon this looks like a thick outline. Returns how much larger the icon has to be,
++     * or null if there is no such dial. If it doesn't need much, the dial fills the whole circle,
++     * otherwise a thin outline is left. The hands grow less, or they would look too large.
++     */
++    private fun getDialScale(): DialScale? {
++        val size = DIAL_TEST_SIZE
++        val center = (size - 1) / 2f
++        val bitmap =
++            BitmapRenderer.createSoftwareBitmap(size, size) { drawBackground(it, size, 1f) }
++
++        // The outermost sharp edge in each direction. Gradients and shadows don't have one.
++        var smallest = center
++        var largest = 0f
++        val outside = bitmap.getPixel(0, size / 2)
++        repeat(DIAL_TEST_DIRECTIONS) {
++            val angle = 2 * PI * it / DIAL_TEST_DIRECTIONS
++            fun colorAt(radius: Float): Int {
++                val r = radius.coerceIn(0f, center)
++                return bitmap.getPixel(
++                    (center + r * cos(angle)).roundToInt(),
++                    (center + r * sin(angle)).roundToInt(),
++                )
++            }
++            if (!isSimilar(colorAt(center), outside)) return null
++            var radius = center
++            while (isSimilar(colorAt(radius + 2), colorAt(radius - 2))) {
++                if (--radius < center / 2) return null
++            }
++            // Only a line, with the same color on both sides
++            if (isSimilar(colorAt(radius + 3), colorAt(radius - 8))) return null
++            smallest = min(smallest, radius)
++            largest = max(largest, radius)
++        }
++        // Not round, or not in the center
++        if (largest - smallest > 3) return null
++        // The edge is 2 pixels further inside
++        val dialRadius = smallest - 2
++        if (getHandsRadius() > dialRadius) return null
++        val handsScale = max(1f, HANDS_DIAL_SIZE * center / dialRadius)
++        // 2 pixels less, because the colors are mixed at the edge
++        val fillScale = center / (dialRadius - 2)
++        return DialScale(if (fillScale <= MAX_FILL_SCALE) fillScale else handsScale, handsScale)
++    }
++
++    /** How far the foreground reaches from the center, for the size [DIAL_TEST_SIZE]. */
++    private fun getHandsRadius(): Float {
++        val size = DIAL_TEST_SIZE
++        val center = (size - 1) / 2f
++        val icon = animationInfo.baseDrawableState.newDrawable() as AdaptiveIconDrawable
++        icon.setBounds(0, 0, size, size)
++        val bitmap =
++            BitmapRenderer.createSoftwareBitmap(size, size) { icon.foreground?.draw(it) }
++        var radius = 0f
++        for (y in 0 until size) {
++            for (x in 0 until size) {
++                if (Color.alpha(bitmap.getPixel(x, y)) > DIAL_TEST_TOLERANCE) {
++                    radius = max(radius, hypot(x - center, y - center))
++                }
++            }
++        }
++        return radius
++    }
++
++    private fun isSimilar(color1: Int, color2: Int) =
++        abs(Color.red(color1) - Color.red(color2)) <= DIAL_TEST_TOLERANCE &&
++            abs(Color.green(color1) - Color.green(color2)) <= DIAL_TEST_TOLERANCE &&
++            abs(Color.blue(color1) - Color.blue(color2)) <= DIAL_TEST_TOLERANCE
++
+     override fun drawForPersistence() {
+         val foreground = foreground as LayerDrawable
+         resetLevel(foreground, animationInfo.hourLayerIndex)
+@@ -84,6 +185,9 @@ private constructor(base: AdaptiveIconDrawable, private val animationInfo: Clock
+         if (index != INVALID_VALUE) drawable.getDrawable(index).setLevel(0)
+     }
+ 
++    /** How much larger the background and the hands are in round icons. */
++    private class DialScale(val background: Float, val hands: Float)
++
+     data class ClockAnimationInfo(
+         val hourLayerIndex: Int,
+         val minuteLayerIndex: Int,
+@@ -94,6 +198,9 @@ private constructor(base: AdaptiveIconDrawable, private val animationInfo: Clock
+         val baseDrawableState: ConstantState,
+         val themeFgColor: Int = NO_COLOR,
+         val shader: Shader? = null,
++        /** For round icons, see [getDialScale] */
++        val dialShader: Shader? = null,
++        val dialHandsScale: Float = 1f,
+     ) : DelegateFactory {
+ 
+         fun applyTime(time: Calendar, foregroundDrawable: LayerDrawable): Boolean {
+@@ -140,6 +247,10 @@ private constructor(base: AdaptiveIconDrawable, private val animationInfo: Clock
+         private val time = Calendar.getInstance()
+         private val themedFgColor = animInfo.themeFgColor
+ 
++        // Themed icons don't have the background of the app
++        private val fillsCircle =
++            !isThemed() && animInfo.dialShader != null && iconShape.shapeRenderer is CircleRenderer
++
+         private val foreground =
+             ((animInfo.baseDrawableState.newDrawable().mutate() as AdaptiveIconDrawable).foreground
+                     as LayerDrawable)
+@@ -165,12 +276,21 @@ private constructor(base: AdaptiveIconDrawable, private val animationInfo: Clock
+             bounds: Rect,
+             paint: Paint,
+         ) {
+-            canvas.drawShaderInBounds(bounds, iconShape, paint, animInfo.shader)
++            canvas.drawShaderInBounds(
++                bounds,
++                iconShape,
++                paint,
++                if (fillsCircle) animInfo.dialShader else animInfo.shader,
++            )
+ 
+             // prepare and draw the foreground
+             animInfo.applyTime(time, foreground)
+             canvas.resizeToContentSize(bounds, iconShape.pathSize.toFloat()) {
+                 clipPath(iconShape.path)
++                if (fillsCircle) {
++                    val center = iconShape.pathSize / 2f
++                    scale(animInfo.dialHandsScale, animInfo.dialHandsScale, center, center)
++                }
+                 foreground.draw(this)
+             }
+             reschedule()
+@@ -243,6 +363,15 @@ private constructor(base: AdaptiveIconDrawable, private val animationInfo: Clock
+ 
+         const val INVALID_VALUE: Int = -1
+ 
++        /** The hands are as large as if the dial covers this much of a round icon. */
++        private const val HANDS_DIAL_SIZE = 0.9f
++        /** Dials which have to grow more than this keep a thin outline. */
++        private const val MAX_FILL_SCALE = 1.5f
++
++        private const val DIAL_TEST_SIZE = 192
++        private const val DIAL_TEST_DIRECTIONS = 32
++        private const val DIAL_TEST_TOLERANCE = 24
++
+         /**
+          * Loads and returns the wrapper from the provided package, or returns null if it is unable
+          * to load.
+@@ -285,12 +414,14 @@ private constructor(base: AdaptiveIconDrawable, private val animationInfo: Clock
+                 defaultHour = metadata.getInt(prefix + DEFAULT_HOUR_METADATA_KEY, 0),
+                 defaultMinute = metadata.getInt(prefix + DEFAULT_MINUTE_METADATA_KEY, 0),
+                 defaultSecond = metadata.getInt(prefix + DEFAULT_SECOND_METADATA_KEY, 0),
++                fillCircle = true,
+             )
+         }
+ 
+         /**
+          * Creates the wrapper for an icon with one layer for each hand, or returns null if it isn't
+-         * one. The default time is the one which the icon shows without any rotation.
++         * one. The default time is the one which the icon shows without any rotation. With
++         * [fillCircle], a round dial fills round icons, see [getDialScale].
+          */
+         fun create(
+             icon: Drawable?,
+@@ -300,6 +431,7 @@ private constructor(base: AdaptiveIconDrawable, private val animationInfo: Clock
+             defaultHour: Int,
+             defaultMinute: Int,
+             defaultSecond: Int,
++            fillCircle: Boolean = false,
+         ): ClockDrawableWrapper? {
+             val drawable = icon?.mutate() as? AdaptiveIconDrawable ?: return null
+             val foreground = drawable.foreground as? LayerDrawable ?: return null
+@@ -321,7 +453,7 @@ private constructor(base: AdaptiveIconDrawable, private val animationInfo: Clock
+                 animInfo = animInfo.copy(secondLayerIndex = INVALID_VALUE)
+             }
+             animInfo.applyTime(Calendar.getInstance(), foreground)
+-            return ClockDrawableWrapper(drawable, animInfo)
++            return ClockDrawableWrapper(drawable, animInfo, fillCircle)
+         }
+     }
+ }

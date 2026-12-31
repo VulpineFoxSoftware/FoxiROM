@@ -1,0 +1,3 @@
+# Devices on which somebody booted and tested FoxiROM, one codename per line. Shown by ./list-devices.sh.
+# A device without patches for its kernel version is never shown as supported.
+sdk_phone_x86_64

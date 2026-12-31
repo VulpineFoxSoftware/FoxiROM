@@ -1,0 +1,968 @@
+Subject: [PATCH] Fill the home screen with the apps which are installed
+
+Every <resolve> of the default layouts is a slot now, which waits for an app that fits. It can also be a widget, and the
+music app is not always the one of LineageOS anymore.
+---
+diff --git a/go/quickstep/res/xml/default_workspace_4x4.xml b/go/quickstep/res/xml/default_workspace_4x4.xml
+index 21df235..7f0c3e7 100644
+--- a/go/quickstep/res/xml/default_workspace_4x4.xml
++++ b/go/quickstep/res/xml/default_workspace_4x4.xml
+@@ -123,12 +123,12 @@
+         <favorite launcher:uri="#Intent;type=images/*;end" />
+     </resolve>
+ 
+-    <favorite
+-        launcher:packageName="org.lineageos.twelve"
+-        launcher:className="org.lineageos.twelve.MainActivity"
++    <resolve
+         launcher:screen="1"
+         launcher:x="2"
+-        launcher:y="-1" />
++        launcher:y="-1" >
++        <favorite launcher:uri="#Intent;action=android.intent.action.MAIN;category=android.intent.category.APP_MUSIC;end" />
++    </resolve>
+ 
+     <favorite
+         launcher:packageName="com.android.settings"
+diff --git a/res/xml/default_workspace_4x5.xml b/res/xml/default_workspace_4x5.xml
+index 40c0344..d036dfe 100644
+--- a/res/xml/default_workspace_4x5.xml
++++ b/res/xml/default_workspace_4x5.xml
+@@ -121,14 +121,15 @@
+         launcher:className="com.android.vending.AssetBrowserActivity"/>
+ 
+     <!-- Screen 1 -->
+-    <appwidget
+-        launcher:packageName="org.lineageos.twelve"
+-        launcher:className="org.lineageos.twelve.ui.widgets.NowPlayingAppWidgetProvider"
++    <!-- A widget of the music app -->
++    <resolve
+         launcher:screen="1"
+         launcher:x="0"
+         launcher:y="0"
+         launcher:spanX="4"
+-        launcher:spanY="1" />
++        launcher:spanY="1" >
++        <appwidget launcher:uri="#Intent;action=android.intent.action.MAIN;category=android.intent.category.APP_MUSIC;end" />
++    </resolve>
+ 
+     <resolve
+         launcher:screen="1"
+@@ -146,12 +147,12 @@
+         <favorite launcher:uri="#Intent;type=images/*;end" />
+     </resolve>
+ 
+-    <favorite
+-        launcher:packageName="org.lineageos.twelve"
+-        launcher:className="org.lineageos.twelve.MainActivity"
++    <resolve
+         launcher:screen="1"
+         launcher:x="2"
+-        launcher:y="-1" />
++        launcher:y="-1" >
++        <favorite launcher:uri="#Intent;action=android.intent.action.MAIN;category=android.intent.category.APP_MUSIC;end" />
++    </resolve>
+ 
+     <favorite
+         launcher:packageName="com.android.settings"
+diff --git a/res/xml/default_workspace_5x5.xml b/res/xml/default_workspace_5x5.xml
+index 3dc72e6..76c066d 100644
+--- a/res/xml/default_workspace_5x5.xml
++++ b/res/xml/default_workspace_5x5.xml
+@@ -129,14 +129,15 @@
+         launcher:className="com.android.vending.AssetBrowserActivity"/>
+ 
+     <!-- Screen 1 -->
+-    <appwidget
+-        launcher:packageName="org.lineageos.twelve"
+-        launcher:className="org.lineageos.twelve.ui.widgets.NowPlayingAppWidgetProvider"
++    <!-- A widget of the music app -->
++    <resolve
+         launcher:screen="1"
+         launcher:x="0"
+         launcher:y="0"
+         launcher:spanX="5"
+-        launcher:spanY="1" />
++        launcher:spanY="1" >
++        <appwidget launcher:uri="#Intent;action=android.intent.action.MAIN;category=android.intent.category.APP_MUSIC;end" />
++    </resolve>
+ 
+     <resolve
+         launcher:screen="1"
+@@ -154,12 +155,12 @@
+         <favorite launcher:uri="#Intent;type=images/*;end" />
+     </resolve>
+ 
+-    <favorite
+-        launcher:packageName="org.lineageos.twelve"
+-        launcher:className="org.lineageos.twelve.MainActivity"
++    <resolve
+         launcher:screen="1"
+         launcher:x="2"
+-        launcher:y="-1" />
++        launcher:y="-1" >
++        <favorite launcher:uri="#Intent;action=android.intent.action.MAIN;category=android.intent.category.APP_MUSIC;end" />
++    </resolve>
+ 
+     <favorite
+         launcher:packageName="com.android.settings"
+diff --git a/res/xml/default_workspace_5x6.xml b/res/xml/default_workspace_5x6.xml
+index 915a448..726ba80 100644
+--- a/res/xml/default_workspace_5x6.xml
++++ b/res/xml/default_workspace_5x6.xml
+@@ -129,14 +129,15 @@
+         launcher:className="com.android.vending.AssetBrowserActivity"/>
+ 
+     <!-- Screen 1 -->
+-    <appwidget
+-        launcher:packageName="org.lineageos.twelve"
+-        launcher:className="org.lineageos.twelve.ui.widgets.NowPlayingAppWidgetProvider"
++    <!-- A widget of the music app -->
++    <resolve
+         launcher:screen="1"
+         launcher:x="0"
+         launcher:y="0"
+         launcher:spanX="5"
+-        launcher:spanY="1" />
++        launcher:spanY="1" >
++        <appwidget launcher:uri="#Intent;action=android.intent.action.MAIN;category=android.intent.category.APP_MUSIC;end" />
++    </resolve>
+ 
+     <resolve
+         launcher:screen="1"
+@@ -154,12 +155,12 @@
+         <favorite launcher:uri="#Intent;type=images/*;end" />
+     </resolve>
+ 
+-    <favorite
+-        launcher:packageName="org.lineageos.twelve"
+-        launcher:className="org.lineageos.twelve.MainActivity"
++    <resolve
+         launcher:screen="1"
+         launcher:x="2"
+-        launcher:y="-1" />
++        launcher:y="-1" >
++        <favorite launcher:uri="#Intent;action=android.intent.action.MAIN;category=android.intent.category.APP_MUSIC;end" />
++    </resolve>
+ 
+     <favorite
+         launcher:packageName="com.android.settings"
+diff --git a/res/xml/default_workspace_5x7.xml b/res/xml/default_workspace_5x7.xml
+index 428ea4c..c008202 100644
+--- a/res/xml/default_workspace_5x7.xml
++++ b/res/xml/default_workspace_5x7.xml
+@@ -129,14 +129,15 @@
+         launcher:className="com.android.vending.AssetBrowserActivity"/>
+ 
+     <!-- Screen 1 -->
+-    <appwidget
+-        launcher:packageName="org.lineageos.twelve"
+-        launcher:className="org.lineageos.twelve.ui.widgets.NowPlayingAppWidgetProvider"
++    <!-- A widget of the music app -->
++    <resolve
+         launcher:screen="1"
+         launcher:x="0"
+         launcher:y="0"
+         launcher:spanX="5"
+-        launcher:spanY="1" />
++        launcher:spanY="1" >
++        <appwidget launcher:uri="#Intent;action=android.intent.action.MAIN;category=android.intent.category.APP_MUSIC;end" />
++    </resolve>
+ 
+     <resolve
+         launcher:screen="1"
+@@ -154,12 +155,12 @@
+         <favorite launcher:uri="#Intent;type=images/*;end" />
+     </resolve>
+ 
+-    <favorite
+-        launcher:packageName="org.lineageos.twelve"
+-        launcher:className="org.lineageos.twelve.MainActivity"
++    <resolve
+         launcher:screen="1"
+         launcher:x="2"
+-        launcher:y="-1" />
++        launcher:y="-1" >
++        <favorite launcher:uri="#Intent;action=android.intent.action.MAIN;category=android.intent.category.APP_MUSIC;end" />
++    </resolve>
+ 
+     <favorite
+         launcher:packageName="com.android.settings"
+diff --git a/res/xml/default_workspace_6x6.xml b/res/xml/default_workspace_6x6.xml
+index e0bad1c..76745c7 100644
+--- a/res/xml/default_workspace_6x6.xml
++++ b/res/xml/default_workspace_6x6.xml
+@@ -129,14 +129,15 @@
+         launcher:className="com.android.vending.AssetBrowserActivity"/>
+ 
+     <!-- Screen 1 -->
+-    <appwidget
+-        launcher:packageName="org.lineageos.twelve"
+-        launcher:className="org.lineageos.twelve.ui.widgets.NowPlayingAppWidgetProvider"
++    <!-- A widget of the music app -->
++    <resolve
+         launcher:screen="1"
+         launcher:x="0"
+         launcher:y="0"
+         launcher:spanX="6"
+-        launcher:spanY="1" />
++        launcher:spanY="1" >
++        <appwidget launcher:uri="#Intent;action=android.intent.action.MAIN;category=android.intent.category.APP_MUSIC;end" />
++    </resolve>
+ 
+     <resolve
+         launcher:screen="1"
+@@ -154,12 +155,12 @@
+         <favorite launcher:uri="#Intent;type=images/*;end" />
+     </resolve>
+ 
+-    <favorite
+-        launcher:packageName="org.lineageos.twelve"
+-        launcher:className="org.lineageos.twelve.MainActivity"
++    <resolve
+         launcher:screen="1"
+         launcher:x="2"
+-        launcher:y="-1" />
++        launcher:y="-1" >
++        <favorite launcher:uri="#Intent;action=android.intent.action.MAIN;category=android.intent.category.APP_MUSIC;end" />
++    </resolve>
+ 
+     <favorite
+         launcher:packageName="com.android.settings"
+diff --git a/res/xml/default_workspace_7x3.xml b/res/xml/default_workspace_7x3.xml
+index d2a42ed..e684389 100644
+--- a/res/xml/default_workspace_7x3.xml
++++ b/res/xml/default_workspace_7x3.xml
+@@ -130,14 +130,15 @@
+         launcher:className="com.android.vending.AssetBrowserActivity"/>
+ 
+     <!-- Screen 1 -->
+-    <appwidget
+-        launcher:packageName="org.lineageos.twelve"
+-        launcher:className="org.lineageos.twelve.ui.widgets.NowPlayingAppWidgetProvider"
++    <!-- A widget of the music app -->
++    <resolve
+         launcher:screen="1"
+         launcher:x="1"
+         launcher:y="0"
+         launcher:spanX="5"
+-        launcher:spanY="1" />
++        launcher:spanY="1" >
++        <appwidget launcher:uri="#Intent;action=android.intent.action.MAIN;category=android.intent.category.APP_MUSIC;end" />
++    </resolve>
+ 
+     <resolve
+         launcher:screen="1"
+@@ -155,12 +156,12 @@
+         <favorite launcher:uri="#Intent;type=images/*;end" />
+     </resolve>
+ 
+-    <favorite
+-        launcher:packageName="org.lineageos.twelve"
+-        launcher:className="org.lineageos.twelve.MainActivity"
++    <resolve
+         launcher:screen="1"
+         launcher:x="2"
+-        launcher:y="-1" />
++        launcher:y="-1" >
++        <favorite launcher:uri="#Intent;action=android.intent.action.MAIN;category=android.intent.category.APP_MUSIC;end" />
++    </resolve>
+ 
+     <favorite
+         launcher:packageName="com.android.settings"
+diff --git a/res/xml/default_workspace_8x3.xml b/res/xml/default_workspace_8x3.xml
+index 7ce1684..9622f31 100644
+--- a/res/xml/default_workspace_8x3.xml
++++ b/res/xml/default_workspace_8x3.xml
+@@ -130,14 +130,15 @@
+         launcher:className="com.android.vending.AssetBrowserActivity"/>
+ 
+     <!-- Screen 1 -->
+-    <appwidget
+-        launcher:packageName="org.lineageos.twelve"
+-        launcher:className="org.lineageos.twelve.ui.widgets.NowPlayingAppWidgetProvider"
++    <!-- A widget of the music app -->
++    <resolve
+         launcher:screen="1"
+         launcher:x="1"
+         launcher:y="0"
+         launcher:spanX="6"
+-        launcher:spanY="1" />
++        launcher:spanY="1" >
++        <appwidget launcher:uri="#Intent;action=android.intent.action.MAIN;category=android.intent.category.APP_MUSIC;end" />
++    </resolve>
+ 
+     <resolve
+         launcher:screen="1"
+@@ -155,12 +156,12 @@
+         <favorite launcher:uri="#Intent;type=images/*;end" />
+     </resolve>
+ 
+-    <favorite
+-        launcher:packageName="org.lineageos.twelve"
+-        launcher:className="org.lineageos.twelve.MainActivity"
++    <resolve
+         launcher:screen="1"
+         launcher:x="2"
+-        launcher:y="-1" />
++        launcher:y="-1" >
++        <favorite launcher:uri="#Intent;action=android.intent.action.MAIN;category=android.intent.category.APP_MUSIC;end" />
++    </resolve>
+ 
+     <favorite
+         launcher:packageName="com.android.settings"
+diff --git a/src/com/android/launcher3/DefaultLayoutParser.java b/src/com/android/launcher3/DefaultLayoutParser.java
+index f7f7420..ec77f4b 100644
+--- a/src/com/android/launcher3/DefaultLayoutParser.java
++++ b/src/com/android/launcher3/DefaultLayoutParser.java
+@@ -17,6 +17,7 @@ import android.util.ArrayMap;
+ import android.util.Log;
+ 
+ import com.android.launcher3.LauncherSettings.Favorites;
++import com.android.launcher3.model.AdaptiveSlot;
+ import com.android.launcher3.util.Partner;
+ import com.android.launcher3.util.Thunk;
+ import com.android.launcher3.util.XmlElement;
+@@ -26,6 +27,7 @@ import org.xmlpull.v1.XmlPullParserException;
+ 
+ import java.io.IOException;
+ import java.net.URISyntaxException;
++import java.util.ArrayList;
+ import java.util.List;
+ 
+ /**
+@@ -54,11 +56,18 @@ public class DefaultLayoutParser extends AutoInstallsLayout {
+     private static final String ACTION_APPWIDGET_DEFAULT_WORKSPACE_CONFIGURE =
+             "com.android.launcher.action.APPWIDGET_DEFAULT_WORKSPACE_CONFIGURE";
+ 
++    private final List<AdaptiveSlot> mSlots = new ArrayList<>();
++
+     public DefaultLayoutParser(Context context, LauncherWidgetHolder appWidgetHolder,
+             LayoutParserCallback callback, Resources sourceRes, int layoutId) {
+         super(context, appWidgetHolder, callback, sourceRes, layoutId, TAG_FAVORITES);
+     }
+ 
++    /** Every &lt;resolve&gt; of the layout, after loading it. They are still empty. */
++    public List<AdaptiveSlot> getSlots() {
++        return mSlots;
++    }
++
+     @Override
+     protected ArrayMap<String, TagParser> getFolderElementsMap() {
+         ArrayMap<String, TagParser> parsers = new ArrayMap<>();
+@@ -191,23 +200,37 @@ public class DefaultLayoutParser extends AutoInstallsLayout {
+     }
+ 
+     /**
+-     * Contains a list of <favorite> nodes, and accepts the first successfully parsed node.
++     * Contains a list of <favorite> and <appwidget> nodes with a uri. Doesn't add anything itself:
++     * AdaptiveSlots uses the first one which an installed app fits, also for apps which are installed later.
+      */
+     public class ResolveParser implements TagParser {
+ 
+-        private final AppShortcutWithUriParser mChildParser = new AppShortcutWithUriParser();
+-
+         @Override
+         public int parseAndAdd(XmlElement element) {
+-            int result = -1;
+-            for (XmlElement child: element.childIterator(TAG_FAVORITE)) {
+-                if (result == -1) {
+-                    result = mChildParser.parseAndAdd(child);
++            final int spanX = getSpan(element, ATTR_SPAN_X);
++            final int spanY = getSpan(element, ATTR_SPAN_Y);
++            final List<AdaptiveSlot.Choice> choices = new ArrayList<>();
++            for (XmlElement child: element.childIterator()) {
++                final String uri = child.get(ATTR_URI);
++                if (!TextUtils.isEmpty(uri)) {
++                    choices.add(new AdaptiveSlot.Choice(TAG_APPWIDGET.equals(child.getName()), uri));
+                 }
+-                // If result found, we still continue the loop until the end
+-                // This allows the internal Parser in XmlElement to advance correctly
+             }
+-            return result;
++            if (choices.isEmpty()) {
++                return -1;
++            }
++            mSlots.add(new AdaptiveSlot(choices,
++                    mValues.getAsInteger(Favorites.CONTAINER),
++                    mValues.getAsInteger(Favorites.SCREEN),
++                    mValues.getAsInteger(Favorites.CELLX),
++                    mValues.getAsInteger(Favorites.CELLY),
++                    spanX, spanY, AdaptiveSlot.NO_ITEM, false, ""));
++            return 0;
++        }
++
++        private int getSpan(XmlElement element, String attribute) {
++            final String span = element.get(attribute);
++            return TextUtils.isEmpty(span) ? 1 : Integer.parseInt(span);
+         }
+     }
+ 
+diff --git a/src/com/android/launcher3/model/AdaptiveSlots.kt b/src/com/android/launcher3/model/AdaptiveSlots.kt
+new file mode 100644
+index 0000000..26a5a41
+--- /dev/null
++++ b/src/com/android/launcher3/model/AdaptiveSlots.kt
+@@ -0,0 +1,438 @@
++/*
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++package com.android.launcher3.model
++
++import android.appwidget.AppWidgetManager
++import android.appwidget.AppWidgetProviderInfo
++import android.content.ComponentName
++import android.content.ContentValues
++import android.content.Context
++import android.content.Intent
++import android.content.pm.ApplicationInfo
++import android.content.pm.LauncherApps
++import android.content.pm.PackageManager
++import android.os.Process
++import android.util.Log
++import androidx.annotation.WorkerThread
++import com.android.launcher3.InvariantDeviceProfile
++import com.android.launcher3.LauncherPrefs
++import com.android.launcher3.LauncherPrefs.Companion.nonRestorableItem
++import com.android.launcher3.LauncherSettings.Favorites
++import com.android.launcher3.model.data.AppInfo
++import com.android.launcher3.widget.LauncherAppWidgetProviderInfo
++import org.json.JSONArray
++import org.json.JSONObject
++
++/**
++ * A place on the home screen for a kind of app, for example "the browser". It is a <resolve> of the default
++ * layout. What it shows is a normal icon or widget, which the user can move or remove.
++ *
++ * @property choices what to look for, the first one which an installed app fits is used
++ * @property itemId the icon or widget in it, or [NO_ITEM] as long as no app fits
++ * @property isWidget is it a widget?
++ * @property packageName the app it belongs to
++ */
++class AdaptiveSlot(
++    val choices: List<Choice>,
++    var container: Int,
++    var screen: Int,
++    var x: Int,
++    var y: Int,
++    var spanX: Int,
++    var spanY: Int,
++    var itemId: Int = NO_ITEM,
++    var isWidget: Boolean = false,
++    var packageName: String = "",
++) {
++    /** An icon or a widget, of the apps which can open [uri] */
++    class Choice(val isWidget: Boolean, val uri: String)
++
++    fun toJson(): JSONObject =
++        JSONObject()
++            .put(
++                "choices",
++                JSONArray(choices.map { JSONObject().put("widget", it.isWidget).put("uri", it.uri) }),
++            )
++            .put("container", container)
++            .put("screen", screen)
++            .put("x", x)
++            .put("y", y)
++            .put("spanX", spanX)
++            .put("spanY", spanY)
++            .put("item", itemId)
++            .put("itemIsWidget", isWidget)
++            .put("package", packageName)
++
++    companion object {
++        const val NO_ITEM = -1
++
++        fun fromJson(json: JSONObject): AdaptiveSlot {
++            val choices = json.getJSONArray("choices")
++            return AdaptiveSlot(
++                List(choices.length()) {
++                    val choice = choices.getJSONObject(it)
++                    Choice(choice.getBoolean("widget"), choice.getString("uri"))
++                },
++                json.getInt("container"),
++                json.getInt("screen"),
++                json.getInt("x"),
++                json.getInt("y"),
++                json.getInt("spanX"),
++                json.getInt("spanY"),
++                json.getInt("item"),
++                json.getBoolean("itemIsWidget"),
++                json.getString("package"),
++            )
++        }
++    }
++}
++
++/** Keeps the [AdaptiveSlot]s filled: looks for an app when one is installed, and for another one if it's removed. */
++@WorkerThread
++class AdaptiveSlots(
++    private val context: Context,
++    private val idp: InvariantDeviceProfile,
++    private val prefs: LauncherPrefs,
++    private val openHelper: DatabaseHelper,
++    private val userSerial: Long,
++) {
++    private val db = openHelper.writableDatabase
++    private val user = Process.myUserHandle()
++    private val packageManager = context.packageManager
++    private val launcherApps = context.getSystemService(LauncherApps::class.java)!!
++    private val widgetManager = AppWidgetManager.getInstance(context)
++
++    /** An icon, a widget or a folder on the home screen */
++    private class Row(
++        val id: Int,
++        val type: Int,
++        val container: Int,
++        val screen: Int,
++        val x: Int,
++        val y: Int,
++        val spanX: Int,
++        val spanY: Int,
++        val packageName: String?,
++    )
++
++    /** After loading a default layout. The slots are still empty, [update] fills them. */
++    fun save(slots: List<AdaptiveSlot>) {
++        val json = JSONArray(slots.map { it.toJson() }).toString()
++        if (json != prefs.get(SLOTS)) prefs.putSync(SLOTS.to(json))
++    }
++
++    /**
++     * Must run before the launcher removes the icons of an uninstalled app, to see the difference to an icon which the
++     * user removed.
++     *
++     * @param isNewLayout the default layout was just loaded, so there can be screens without anything on them
++     * @param newPackages apps which were just installed
++     * @return true if there are new items in the database
++     */
++    fun update(isNewLayout: Boolean, newPackages: Set<String>): Boolean {
++        val saved = prefs.get(SLOTS)
++        // In safe mode the apps of the user look uninstalled
++        if (saved.isEmpty() || packageManager.isSafeMode) return false
++        val slots =
++            try {
++                JSONArray(saved).let { json ->
++                    List(json.length()) { AdaptiveSlot.fromJson(json.getJSONObject(it)) }
++                }
++            } catch (e: Exception) {
++                Log.e(TAG, "Can't read the slots", e)
++                return false
++            }
++        val rows = readRows()
++        var hasNewItems = false
++        val kept =
++            slots.filter { slot ->
++                if (slot.itemId != AdaptiveSlot.NO_ITEM) {
++                    // The user doesn't want it, or put it into a folder: then it isn't our business anymore
++                    val row = findItem(slot, rows) ?: return@filter false
++                    slot.itemId = row.id
++                    slot.container = row.container
++                    slot.screen = row.screen
++                    slot.x = row.x
++                    slot.y = row.y
++                    slot.spanX = row.spanX
++                    slot.spanY = row.spanY
++                    if (isInstalled(slot.packageName)) return@filter true
++                    db.delete(Favorites.TABLE_NAME, "${Favorites._ID}=${row.id}", null)
++                    rows.remove(row)
++                    slot.itemId = AdaptiveSlot.NO_ITEM
++                    slot.packageName = ""
++                }
++                if (isFree(slot, rows, isNewLayout)) {
++                    fill(slot, rows, newPackages)?.let {
++                        rows.removeIf { old -> old.id == it.id }
++                        rows.add(it)
++                        slot.itemId = it.id
++                        slot.isWidget = it.type == Favorites.ITEM_TYPE_APPWIDGET
++                        slot.packageName = it.packageName!!
++                        hasNewItems = true
++                    }
++                }
++                true
++            }
++        save(kept)
++        return hasNewItems
++    }
++
++    private fun isInstalled(packageName: String) =
++        launcherApps.getActivityList(packageName, user).isNotEmpty() ||
++            isOnMissingStorage(packageName)
++
++    /** Installed on an SD card which isn't there, or not ready yet */
++    private fun isOnMissingStorage(packageName: String) =
++        try {
++            val app =
++                packageManager.getApplicationInfo(
++                    packageName,
++                    PackageManager.MATCH_UNINSTALLED_PACKAGES,
++                )
++            app.flags and ApplicationInfo.FLAG_EXTERNAL_STORAGE != 0
++        } catch (_: PackageManager.NameNotFoundException) {
++            false
++        }
++
++    /** By package too, because the ids change with the grid size */
++    private fun findItem(slot: AdaptiveSlot, rows: List<Row>): Row? =
++        rows
++            .filter {
++                it.packageName == slot.packageName &&
++                    (it.type == Favorites.ITEM_TYPE_APPWIDGET) == slot.isWidget &&
++                    it.container in HOME_CONTAINERS
++            }
++            .let { found -> found.find { it.id == slot.itemId } ?: found.firstOrNull() }
++
++    private fun isFree(slot: AdaptiveSlot, rows: List<Row>, isNewLayout: Boolean): Boolean {
++        val neighbors = rows.filter { it.container == slot.container }
++        if (slot.container == Favorites.CONTAINER_HOTSEAT) {
++            return slot.screen < idp.numDatabaseHotseatIcons &&
++                neighbors.none { it.screen == slot.screen }
++        }
++        // Don't bring back a screen which the user emptied
++        val screen = neighbors.filter { it.screen == slot.screen }
++        if (screen.isEmpty() && slot.screen != 0 && !isNewLayout) return false
++        return slot.x + slot.spanX <= idp.numColumns &&
++            slot.y + slot.spanY <= idp.numRows &&
++            screen.none {
++                it.x < slot.x + slot.spanX &&
++                    slot.x < it.x + it.spanX &&
++                    it.y < slot.y + slot.spanY &&
++                    slot.y < it.y + it.spanY
++            }
++    }
++
++    private fun fill(slot: AdaptiveSlot, rows: List<Row>, newPackages: Set<String>): Row? {
++        for (choice in slot.choices) {
++            for (packageName in findApps(choice.uri)) {
++                val added =
++                    if (choice.isWidget) addWidget(slot, packageName)
++                    else addIcon(slot, packageName, rows, packageName in newPackages)
++                if (added != null) return added
++            }
++        }
++        return null
++    }
++
++    /** All apps for this intent: first the default one, then the ones which were installed last */
++    private fun findApps(uri: String): List<String> {
++        val intent =
++            try {
++                Intent.parseUri(uri, 0)
++            } catch (e: Exception) {
++                Log.e(TAG, "Invalid uri: $uri", e)
++                return emptyList()
++            }
++        val flags = PackageManager.MATCH_DEFAULT_ONLY
++        val default = packageManager.resolveActivity(intent, flags)?.activityInfo?.packageName
++        return packageManager
++            .queryIntentActivities(intent, flags)
++            .map { it.activityInfo.packageName }
++            .distinct()
++            .sortedWith(
++                compareByDescending<String> { it == default }.thenByDescending(::getInstallTime)
++            )
++    }
++
++    private fun getInstallTime(packageName: String): Long =
++        try {
++            packageManager.getPackageInfo(packageName, 0).firstInstallTime
++        } catch (_: PackageManager.NameNotFoundException) {
++            0
++        }
++
++    private fun addIcon(
++        slot: AdaptiveSlot,
++        packageName: String,
++        rows: List<Row>,
++        isNew: Boolean,
++    ): Row? {
++        val icon =
++            rows.find {
++                it.packageName == packageName && it.type == Favorites.ITEM_TYPE_APPLICATION
++            }
++        if (icon != null) {
++            // The launcher adds new apps to the home screen on its own, so take that icon. For an older app it was the
++            // user who put it there.
++            return if (isNew && icon.container == Favorites.CONTAINER_DESKTOP) move(slot, icon)
++            else null
++        }
++        val activity = launcherApps.getActivityList(packageName, user).firstOrNull() ?: return null
++        return insert(slot, Favorites.ITEM_TYPE_APPLICATION, packageName, 1, 1) {
++            put(Favorites.INTENT, AppInfo.makeLaunchIntent(activity).toUri(0))
++            put(Favorites.TITLE, activity.label.toString())
++        }
++    }
++
++    private fun move(slot: AdaptiveSlot, icon: Row): Row {
++        val values =
++            ContentValues().apply {
++                put(Favorites.CONTAINER, slot.container)
++                put(Favorites.SCREEN, slot.screen)
++                put(Favorites.CELLX, slot.x)
++                put(Favorites.CELLY, slot.y)
++            }
++        db.update(Favorites.TABLE_NAME, values, "${Favorites._ID}=${icon.id}", null)
++        return Row(
++            icon.id, icon.type, slot.container, slot.screen, slot.x, slot.y, 1, 1, icon.packageName,
++        )
++    }
++
++    private fun addWidget(slot: AdaptiveSlot, packageName: String): Row? {
++        val widget =
++            widgetManager
++                .getInstalledProvidersForPackage(packageName, user)
++                .map { LauncherAppWidgetProviderInfo.fromProviderInfo(context, it) }
++                .filter { isUsable(it) && getMinSpanX(it) <= slot.spanX && getMinSpanY(it) <= slot.spanY }
++                .maxByOrNull { it.spanX * it.spanY } ?: return null
++        val holder = openHelper.newLauncherWidgetHolder()
++        try {
++            val widgetId = holder.allocateAppWidgetId()
++            if (!widgetManager.bindAppWidgetIdIfAllowed(widgetId, widget.provider)) {
++                holder.deleteAppWidgetId(widgetId)
++                return null
++            }
++            val spanX = if (canResizeX(widget)) minOf(slot.spanX, widget.maxSpanX) else widget.spanX
++            val spanY = if (canResizeY(widget)) minOf(slot.spanY, widget.maxSpanY) else widget.spanY
++            return insert(slot, Favorites.ITEM_TYPE_APPWIDGET, packageName, spanX, spanY) {
++                put(Favorites.APPWIDGET_ID, widgetId)
++                put(Favorites.APPWIDGET_PROVIDER, widget.provider.flattenToString())
++            }
++        } catch (e: RuntimeException) {
++            Log.e(TAG, "Can't add ${widget.provider}", e)
++            return null
++        } finally {
++            holder.destroy()
++        }
++    }
++
++    /** Only widgets for the home screen which work without asking the user something first */
++    private fun isUsable(widget: LauncherAppWidgetProviderInfo) =
++        widget.widgetCategory and AppWidgetProviderInfo.WIDGET_CATEGORY_HOME_SCREEN != 0 &&
++            widget.widgetFeatures and AppWidgetProviderInfo.WIDGET_FEATURE_HIDE_FROM_PICKER == 0 &&
++            (widget.configure == null || widget.isConfigurationOptional)
++
++    private fun canResizeX(widget: LauncherAppWidgetProviderInfo) =
++        widget.resizeMode and AppWidgetProviderInfo.RESIZE_HORIZONTAL != 0
++
++    private fun canResizeY(widget: LauncherAppWidgetProviderInfo) =
++        widget.resizeMode and AppWidgetProviderInfo.RESIZE_VERTICAL != 0
++
++    // Without a declared minimum the launcher would allow a single cell
++    private fun getMinSpanX(widget: LauncherAppWidgetProviderInfo) =
++        if (canResizeX(widget) && widget.minResizeWidth > 0) widget.minSpanX else widget.spanX
++
++    private fun getMinSpanY(widget: LauncherAppWidgetProviderInfo) =
++        if (canResizeY(widget) && widget.minResizeHeight > 0) widget.minSpanY else widget.spanY
++
++    private fun insert(
++        slot: AdaptiveSlot,
++        type: Int,
++        packageName: String,
++        spanX: Int,
++        spanY: Int,
++        putMore: ContentValues.() -> Unit,
++    ): Row? {
++        val id = openHelper.generateNewItemId()
++        val values =
++            ContentValues().apply {
++                put(Favorites._ID, id)
++                put(Favorites.ITEM_TYPE, type)
++                put(Favorites.CONTAINER, slot.container)
++                put(Favorites.SCREEN, slot.screen)
++                put(Favorites.CELLX, slot.x)
++                put(Favorites.CELLY, slot.y)
++                put(Favorites.SPANX, spanX)
++                put(Favorites.SPANY, spanY)
++                put(Favorites.PROFILE_ID, userSerial)
++                putMore()
++            }
++        if (openHelper.insertAndCheck(db, values) < 0) return null
++        return Row(
++            id, type, slot.container, slot.screen, slot.x, slot.y, spanX, spanY, packageName,
++        )
++    }
++
++    private fun readRows(): MutableList<Row> {
++        val columns =
++            arrayOf(
++                Favorites._ID,
++                Favorites.ITEM_TYPE,
++                Favorites.CONTAINER,
++                Favorites.SCREEN,
++                Favorites.CELLX,
++                Favorites.CELLY,
++                Favorites.SPANX,
++                Favorites.SPANY,
++                Favorites.PROFILE_ID,
++                Favorites.INTENT,
++                Favorites.APPWIDGET_PROVIDER,
++            )
++        val rows = mutableListOf<Row>()
++        db.query(Favorites.TABLE_NAME, columns, null, null, null, null, null).use {
++            while (it.moveToNext()) {
++                val type = it.getInt(1)
++                val packageName =
++                    if (it.getLong(8) != userSerial) null
++                    else if (type == Favorites.ITEM_TYPE_APPWIDGET)
++                        it.getString(10)?.let(ComponentName::unflattenFromString)?.packageName
++                    else it.getString(9)?.let(::getPackage)
++                rows.add(
++                    Row(
++                        it.getInt(0),
++                        type,
++                        it.getInt(2),
++                        it.getInt(3),
++                        it.getInt(4),
++                        it.getInt(5),
++                        it.getInt(6),
++                        it.getInt(7),
++                        packageName,
++                    )
++                )
++            }
++        }
++        return rows
++    }
++
++    private fun getPackage(intent: String): String? =
++        try {
++            Intent.parseUri(intent, 0).let { it.component?.packageName ?: it.`package` }
++        } catch (_: Exception) {
++            null
++        }
++
++    companion object {
++        private const val TAG = "AdaptiveSlots"
++
++        // Not in backups: another device has other apps and ids
++        private val SLOTS = nonRestorableItem("foxirom_adaptive_slots", "")
++
++        private val HOME_CONTAINERS =
++            setOf(Favorites.CONTAINER_DESKTOP, Favorites.CONTAINER_HOTSEAT)
++    }
++}
+diff --git a/src/com/android/launcher3/model/LoaderTask.java b/src/com/android/launcher3/model/LoaderTask.java
+index f5dddb7..ea2b075 100644
+--- a/src/com/android/launcher3/model/LoaderTask.java
++++ b/src/com/android/launcher3/model/LoaderTask.java
+@@ -470,9 +470,14 @@ public class LoaderTask implements Runnable {
+         }
+ 
+         Log.d(TAG, "loadWorkspace: loading default favorites if necessary");
+-        if (dbController.loadDefaultFavoritesIfNecessary()) {
++        final boolean isNewLayout = dbController.loadDefaultFavoritesIfNecessary();
++        if (isNewLayout) {
+             mPrefs.put(PREF_MIGRATION_PENDING, true);
+         }
++        // Not for the preview of a grid size, which has a copy of the preferences
++        if (mParams.getSanitizeData()) {
++            dbController.updateAdaptiveSlots(isNewLayout, Collections.emptySet());
++        }
+ 
+         synchronized (mBgDataModel) {
+             mBgDataModel.clear();
+diff --git a/src/com/android/launcher3/model/ModelDbController.kt b/src/com/android/launcher3/model/ModelDbController.kt
+index 80334e7..95c936f 100644
+--- a/src/com/android/launcher3/model/ModelDbController.kt
++++ b/src/com/android/launcher3/model/ModelDbController.kt
+@@ -336,17 +336,17 @@ internal constructor(
+                 // previous versions of launcher.
+                 openHelper.createEmptyDB(openHelper.writableDatabase)
+                 // Populate favorites table with initial favorites
++                var usedLoader = loader
+                 if (
+                     (openHelper.loadFavorites(openHelper.writableDatabase, loader) <= 0) &&
+                         usingExternallyProvidedLayout
+                 ) {
+                     // Unable to load external layout. Cleanup and load the internal layout.
+                     openHelper.createEmptyDB(openHelper.writableDatabase)
+-                    openHelper.loadFavorites(
+-                        openHelper.writableDatabase,
+-                        getDefaultLayoutParser(widgetHolder),
+-                    )
++                    usedLoader = getDefaultLayoutParser(widgetHolder)
++                    openHelper.loadFavorites(openHelper.writableDatabase, usedLoader)
+                 }
++                newAdaptiveSlots().save((usedLoader as? DefaultLayoutParser)?.slots.orEmpty())
+                 clearFlagEmptyDbCreated()
+                 return true
+             } finally {
+@@ -356,6 +356,22 @@ internal constructor(
+         return false
+     }
+ 
++    /** Refer [AdaptiveSlots.update] */
++    @WorkerThread
++    fun updateAdaptiveSlots(isNewLayout: Boolean, newPackages: Set<String>): Boolean {
++        createDbIfNotExists()
++        return newAdaptiveSlots().update(isNewLayout, newPackages)
++    }
++
++    private fun newAdaptiveSlots() =
++        AdaptiveSlots(
++            context,
++            idp,
++            prefs,
++            openHelper,
++            getSerialNumberForUser(Process.myUserHandle()),
++        )
++
+     private fun getDefaultLayoutParser(widgetHolder: LauncherWidgetHolder): DefaultLayoutParser {
+         return DefaultLayoutParser(
+             context,
+diff --git a/src/com/android/launcher3/model/ModelTaskController.kt b/src/com/android/launcher3/model/ModelTaskController.kt
+index adae84b..052e82b 100644
+--- a/src/com/android/launcher3/model/ModelTaskController.kt
++++ b/src/com/android/launcher3/model/ModelTaskController.kt
+@@ -17,6 +17,8 @@
+ package com.android.launcher3.model
+ 
+ import android.content.Context
++import android.os.Process
++import android.os.UserHandle
+ import com.android.launcher3.LauncherModel
+ import com.android.launcher3.LauncherModel.CallbackTask
+ import com.android.launcher3.celllayout.CellPosMapper
+@@ -92,6 +94,16 @@ constructor(
+         scheduleCallbackTask { it.bindWorkspaceComponentsRemoved(matcher) }
+     }
+ 
++    /** Finds apps for empty slots after a change of the apps of [user]. Shows them with a reload, it happens rarely. */
++    fun updateAdaptiveSlots(user: UserHandle, newPackages: Set<String>) {
++        if (
++            user == Process.myUserHandle() &&
++                model.modelDbController.updateAdaptiveSlots(isNewLayout = false, newPackages)
++        ) {
++            model.reloadIfActive("adaptive slots")
++        }
++    }
++
+     fun bindApplicationsIfNeeded() {
+         if (allAppsList.getAndResetChangeFlag()) {
+             // shallow copy
+diff --git a/src/com/android/launcher3/model/tasks/PackageTaskFactory.kt b/src/com/android/launcher3/model/tasks/PackageTaskFactory.kt
+index e53a031..145deaf 100644
+--- a/src/com/android/launcher3/model/tasks/PackageTaskFactory.kt
++++ b/src/com/android/launcher3/model/tasks/PackageTaskFactory.kt
+@@ -37,6 +37,8 @@ object PackageTaskFactory {
+     /** Task to handle apps being removed */
+     fun appsRemoved(user: UserHandle, packages: Set<String>) =
+         ModelUpdateTask { taskController, dataModel, apps ->
++            // Before the icons are removed. A reload only starts after this task.
++            taskController.updateAdaptiveSlots(user, newPackages = emptySet())
+             packages.forEach {
+                 if (DEBUG) Log.i(TAG, "appsRemoved package=$it")
+                 taskController.iconCache.removeIconsForPkg(it, user)
+diff --git a/src/com/android/launcher3/model/tasks/PackageUpdatedTask.java b/src/com/android/launcher3/model/tasks/PackageUpdatedTask.java
+index a3d36e6..bdd2bcd 100644
+--- a/src/com/android/launcher3/model/tasks/PackageUpdatedTask.java
++++ b/src/com/android/launcher3/model/tasks/PackageUpdatedTask.java
+@@ -227,5 +227,7 @@ public class PackageUpdatedTask implements ModelUpdateTask {
+             }
+             taskController.bindUpdatedWidgets(dataModel);
+         }
++
++        taskController.updateAdaptiveSlots(mUser, mIsUpdate ? Set.of() : mPackages);
+     }
+ }

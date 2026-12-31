@@ -1,0 +1,22 @@
+Subject: [PATCH] Use the build ID of the stock fingerprint
+
+Many devices set the fingerprint of their stock ROM, but kept the build ID of the source. Apps which compare both see a
+broken device.
+---
+diff --git a/scripts/gen_build_prop.py b/scripts/gen_build_prop.py
+index 639967e..3221de2 100644
+--- a/scripts/gen_build_prop.py
++++ b/scripts/gen_build_prop.py
+@@ -131,7 +131,12 @@ def parse_args():
+   if config["BuildNumber"].startswith("eng."):
+     config["BuildNumber"] = config["DateUtc"]
+ 
++  fingerprint = config["BuildFingerprint"]
+   override_config(config)
++  if config["BuildFingerprint"] != fingerprint:
++    # The device has the fingerprint of its stock ROM, the build ID is a part of it:
++    # brand/product/device:release/id/incremental:type/tags
++    config["BuildId"] = config["BuildFingerprint"].split("/")[3]
+   if args.partition == "system":
+     config['ProductBrand'] = config['SystemBrand']
+     config['DeviceName'] = config['SystemDevice']
