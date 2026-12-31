@@ -1,0 +1,81 @@
+Subject: [PATCH] Reduce memory pressure before Kati and Ninja
+
+Android 17 builds generate multi-gigabyte Ninja files across Soong and
+Kati. Right when Kati finishes and Ninja starts parsing the combined
+build graph, memory stalls can freeze the build on machines with 32 GB
+of RAM or less.
+
+Release unused Go heap pages in soong_ui before Kati and Ninja start,
+and avoid enabling SOONG_INCREMENTAL_ANALYSIS automatically from release
+flags when total RAM is 32 GB or less (it can still be enabled with
+SOONG_INCREMENTAL_ANALYSIS=true).
+---
+diff --git a/ui/build/build.go b/ui/build/build.go
+index 0000000..1111111 100644
+--- a/ui/build/build.go
++++ b/ui/build/build.go
+@@ -23,6 +23,8 @@ import (
+ 	"io/ioutil"
+ 	"os"
+ 	"path/filepath"
++	"runtime"
++	"runtime/debug"
+ 	"sync"
+ 	"text/template"
+ 
+@@ -348,6 +350,8 @@ func Build(ctx Context, config Config) {
+ 
+ 	if what&RunSoong != 0 {
+ 		runSoong(ctx, config, what&RunBuildTests != 0)
++		runtime.GC()
++		debug.FreeOSMemory()
+ 	}
+ 
+ 	if what&RunKati != 0 {
+@@ -382,6 +386,8 @@ func Build(ctx Context, config Config) {
+ 		}
+ 		partialCompileCleanIfNecessary(ctx, config)
+ 		runNinjaForBuild(ctx, config)
++		runtime.GC()
++		debug.FreeOSMemory()
+ 		updateBuildIdDir(ctx, config)
+ 
+ 		runUpdateApi(ctx, config)
+diff --git a/ui/build/dumpvars.go b/ui/build/dumpvars.go
+index 0000000..1111111 100644
+--- a/ui/build/dumpvars.go
++++ b/ui/build/dumpvars.go
+@@ -412,7 +412,9 @@ func runMakeProductConfig(ctx Context, config Config) {
+ 
+ 	// Enable incremental analysis by default if requested by the build flag, unless it
+ 	// was set explicitly in the environment.
+-	if !config.incrementalBuildActionsSetInEnv && makeVars["RELEASE_SOONG_INCREMENTAL_ANALYSIS"] == "true" {
++	// Skip auto-enabling on <= 32 GiB RAM machines to avoid Kati/Ninja memory stalls.
++	if !config.incrementalBuildActionsSetInEnv && makeVars["RELEASE_SOONG_INCREMENTAL_ANALYSIS"] == "true" &&
++		(config.TotalRAM() == 0 || config.TotalRAM() > 32*1024*1024*1024) {
+ 		config.incrementalBuildActions = true
+ 	}
+ 
+diff --git a/ui/build/ninja.go b/ui/build/ninja.go
+index 0000000..1111111 100644
+--- a/ui/build/ninja.go
++++ b/ui/build/ninja.go
+@@ -19,6 +19,8 @@ import (
+ 	"fmt"
+ 	"os"
+ 	"path/filepath"
++	"runtime"
++	"runtime/debug"
+ 	"sort"
+ 	"strconv"
+ 	"strings"
+@@ -382,6 +384,8 @@ func runNinja(ctx Context, config Config, ninjaArgs []string) {
+ 	ctx.ExecutionMetrics.Start()
+ 	defer ctx.ExecutionMetrics.Finish(ExecutionMetricsFinishAdaptor{ctx})
+ 	ctx.Status.Status("Starting ninja...")
++	runtime.GC()
++	debug.FreeOSMemory()
+ 	cmd.RunAndStreamOrFatal()
+ 
+ 	// Post build execution.
+

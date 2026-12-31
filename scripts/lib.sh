@@ -37,6 +37,8 @@ _load_device() {
   # shellcheck disable=SC1090
   source "$_device_file"
 
+  HIGHMEM_JOBS="${HIGHMEM_JOBS:-$(_calc_highmem_jobs)}"
+
   # workspace: the kernel is its own repo checkout, built by LineageOS' build_kernel
   # inline:    the kernel is a repository of the ROM tree, built together with the ROM
   case "$KERNEL_KIND" in
@@ -49,6 +51,36 @@ _load_device() {
     inline) _kernel_tree="$_rom" ;;
     *) _die "$_device_file: KERNEL_KIND must be workspace or inline" ;;
   esac
+}
+
+_calc_highmem_jobs() {
+  local _out="$_rom/out" _mem_kb _mem_gb _usable_gb _jobs _max_cpus _is_incremental=0
+  _mem_kb="$(awk '/^MemTotal:/ { print $2; exit }' /proc/meminfo 2>/dev/null)"
+  if [ -z "$_mem_kb" ] || [ "$_mem_kb" -le 0 ]; then
+    echo 1
+    return
+  fi
+  _mem_gb=$(( _mem_kb / 1024 / 1024 ))
+
+  if [ -s "$_out/.ninja_log" ] ||
+     [ -f "$_out/target/product/$PRODUCT_DIR/system/build.prop" ] ||
+     compgen -G "$_out/target/product/$PRODUCT_DIR/*.img" >/dev/null 2>&1; then
+    _is_incremental=1
+  fi
+
+  _usable_gb=$(( _mem_gb - 8 ))
+  [ "$_usable_gb" -lt 1 ] && _usable_gb=1
+
+  if [ "$_is_incremental" -eq 1 ]; then
+    _jobs=$(( _usable_gb / 6 ))
+  else
+    _jobs=$(( _usable_gb / 8 ))
+  fi
+
+  _max_cpus=$(( $(nproc 2>/dev/null || echo 2) / 2 ))
+  [ "$_jobs" -gt "$_max_cpus" ] && _jobs="$_max_cpus"
+  [ "$_jobs" -lt 1 ] && _jobs=1
+  echo "$_jobs"
 }
 
 # Asks LineageOS which repositories and which kernel the device has. Needs repo init first.

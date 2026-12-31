@@ -23,9 +23,6 @@ SYNC_JOBS="${SYNC_JOBS:-8}"
 CHECK_JOBS="${CHECK_JOBS:-32}"
 # 3 of 4 threads, so the PC stays usable. Android limits its most memory hungry steps by itself.
 BUILD_JOBS="${BUILD_JOBS:-${MAX_JOBS:-$(($(nproc) * 3 / 4))}}"
-# How many of the memory hungry steps (R8, metalava) at once, up to about 5 GB each. Android's own limit
-# with 32 GB of RAM is 2, then most of the build waits for them.
-HIGHMEM_JOBS="${HIGHMEM_JOBS:-3}"
 
 # 0 = stay on the upstream version we have, works offline
 UPDATE="${UPDATE:-1}"
