@@ -1,0 +1,23 @@
+Subject: [PATCH] Speed up kotlinc with ParallelGC
+
+Monolithic Kotlin modules like SystemUI-core spend tens of minutes in a
+single kotlinc process. Pre-sizing the initial JVM heap and using
+ParallelGC for batch throughput reduces kotlinc GC overhead without
+exceeding the 8 GiB heap cap. Avoid -Xbackend-threads because Kotlin
+2.2's JvmIrCodegenFactory and jvm-abi-gen plugin have unsynchronized
+shared state that races across backend codegen threads.
+---
+diff --git a/java/config/kotlin.go b/java/config/kotlin.go
+index 1792878..e9d5b61 100644
+--- a/java/config/kotlin.go
++++ b/java/config/kotlin.go
+@@ -58,7 +58,7 @@ func init() {
+ 	}, " "))
+ 
+ 	pctx.StaticVariable("KotlincHeapSize", "8192M")
+-	pctx.StaticVariable("KotlincHeapFlags", "-J-Xmx${KotlincHeapSize}")
++	pctx.StaticVariable("KotlincHeapFlags", "-J-Xms2048M -J-Xmx${KotlincHeapSize} -J-XX:+UseParallelGC")
+ 
+ 	// These flags silence warnings seen when running kotlinc in OpenJDK9+
+ 	pctx.VariableFunc("KotlincSuppressJDK9Warnings", func(ctx android.PackageVarContext) string {
+

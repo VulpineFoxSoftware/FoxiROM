@@ -4,6 +4,8 @@
 
 package org.foxirom.appsource
 
+import java.net.Inet4Address
+import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
@@ -67,7 +69,7 @@ class CloudflareFirstDns(
 
     /** Ad blockers and some networks answer with 0.0.0.0 or 127.0.0.1 for names they block. */
     private fun List<InetAddress>.usable(hostname: String): List<InetAddress> =
-        filterNot { it.isLocalOrReserved }.ifEmpty { throw UnknownHostException("$hostname is blocked") }
+        filterNot { it.isLocalOrReserved() }.ifEmpty { throw UnknownHostException("$hostname is blocked") }
 
     private fun InetAddress.isLocalOrReserved(): Boolean {
         if (isAnyLocalAddress || isLoopbackAddress || isLinkLocalAddress || isSiteLocalAddress || isMulticastAddress) {

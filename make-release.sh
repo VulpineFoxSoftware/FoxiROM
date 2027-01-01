@@ -41,6 +41,8 @@ export SKIP_ABI_CHECKS="${SKIP_ABI_CHECKS:-true}"
 export DISABLE_STUB_VALIDATION="${DISABLE_STUB_VALIDATION:-true}"
 # Faster linking when only a part of a library changed, up to 10 GB in lineage/out/soong/thinlto-cache
 export USE_THINLTO_CACHE="${USE_THINLTO_CACHE:-true}"
+# Cache Soong module analysis for faster rebuilds. Uses more RAM: SOONG_INCREMENTAL_ANALYSIS=false ./make-release.sh
+export SOONG_INCREMENTAL_ANALYSIS="${SOONG_INCREMENTAL_ANALYSIS:-true}"
 
 # Every app can read these. Without them they are the names of your user and your PC.
 export BUILD_USERNAME="android-build"

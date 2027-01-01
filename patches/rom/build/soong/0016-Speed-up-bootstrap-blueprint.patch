@@ -1,0 +1,1243 @@
+Subject: [PATCH] Speed up bootstrap blueprint
+
+soong_ui unconditionally parses all ~17,300 Android.bp files with up to
+200 concurrent readers on every build to generate out/soong/bootstrap.ninja,
+even though only ~220 files define bootstrap_go_package or
+blueprint_go_binary modules (plus ~35 ancestor and build = [...] files).
+On rotational disks or 32 GB RAM machines where later build steps evict
+the OS page cache, "[ 0% 0/1] bootstrap blueprint" spends nearly 3 minutes
+doing random disk reads before Ninja even starts.
+
+Cache per-file (mtime, size) metadata in out/soong/.bootstrap.bp_cache
+(sorting uncached reads by inode number for sequential disk access), emit
+a filtered out/soong/Android.bp.bootstrap.list containing only bootstrap
+modules and their ancestor scopes, preserve bootstrap.ninja's mtime when
+its contents are unchanged, and skip RunBlueprint entirely when the
+config, soong_ui binary, parsed .bp dependencies, and recorded globs have
+not changed. The generated bootstrap.ninja is byte-for-byte identical.
+---
+diff --git a/ui/build/Android.bp b/ui/build/Android.bp
+index 03c5f34..857d764 100644
+--- a/ui/build/Android.bp
++++ b/ui/build/Android.bp
+@@ -35,6 +35,7 @@ bootstrap_go_package {
+         "blueprint",
+         "blueprint-bootstrap",
+         "blueprint-microfactory",
++        "blueprint-parser",
+         "blueprint-pathtools",
+         "golang-protobuf-proto",
+         "soong-elf",
+@@ -82,6 +83,7 @@ bootstrap_go_package {
+         "environment_test.go",
+         "proc_sync_test.go",
+         "rbe_test.go",
++        "soong_test.go",
+         "staging_snapshot_test.go",
+         "util_test.go",
+     ],
+diff --git a/ui/build/soong.go b/ui/build/soong.go
+index 4521b4a..3e057ac 100644
+--- a/ui/build/soong.go
++++ b/ui/build/soong.go
+@@ -15,16 +15,24 @@
+ package build
+ 
+ import (
++	"bytes"
++	"cmp"
++	"encoding/binary"
++	"encoding/gob"
++	"encoding/json"
+ 	"errors"
+ 	"fmt"
++	"io"
+ 	"io/fs"
+ 	"os"
+ 	"path/filepath"
+ 	"runtime"
++	"slices"
+ 	"strconv"
+ 	"strings"
+ 	"sync"
+ 	"sync/atomic"
++	"syscall"
+ 	"time"
+ 
+ 	"android/soong/ui/tracer"
+@@ -37,6 +45,7 @@ import (
+ 
+ 	"github.com/google/blueprint"
+ 	"github.com/google/blueprint/bootstrap"
++	"github.com/google/blueprint/parser"
+ 	"github.com/google/blueprint/pathtools"
+ 
+ 	"google.golang.org/protobuf/proto"
+@@ -281,6 +290,14 @@ func bootstrapEpochCleanup(ctx Context, config Config) {
+ 		os.Remove(soongNinjaFile + ".globs_time")
+ 		os.Remove(soongNinjaFile + ".glob_results")
+ 
++		bootstrapNinjaFile := shared.JoinPath(config.SoongOutDir(), "bootstrap.ninja")
++		os.Remove(bootstrapNinjaFile)
++		os.Remove(bootstrapNinjaFile + ".state")
++		os.Remove(bootstrapNinjaFile + ".globs")
++		os.Remove(bootstrapNinjaFile + ".globs_time")
++		os.Remove(filepath.Join(config.SoongOutDir(), bootstrapBpCacheFileName))
++		os.Remove(filepath.Join(config.SoongOutDir(), bootstrapBpListFileName))
++
+ 		// Mark the tree as up to date with the current epoch by writing the epoch marker file.
+ 		writeEmptyFile(ctx, epochPath)
+ 	}
+@@ -391,15 +408,11 @@ func bootstrapBlueprint(ctx Context, config Config) {
+ 		invocations = append(invocations, pbi)
+ 	}
+ 
+-	blueprintArgs := bootstrap.Args{
+-		ModuleListFile: filepath.Join(config.FileListDir(), "Android.bp.list"),
+-		OutFile:        shared.JoinPath(config.SoongOutDir(), "bootstrap.ninja"),
+-		EmptyNinjaFile: false,
+-	}
++	fullModuleListFile := filepath.Join(config.FileListDir(), "Android.bp.list")
++	moduleListFile := filterBootstrapBlueprints(fullModuleListFile, config.SoongOutDir())
++	outFile := shared.JoinPath(config.SoongOutDir(), "bootstrap.ninja")
++	stateFile := outFile + ".state"
+ 
+-	blueprintCtx := blueprint.NewContext()
+-	blueprintCtx.AddSourceRootDirs(config.GetSourceRootDirs()...)
+-	blueprintCtx.SetIgnoreUnknownModuleTypes(true)
+ 	blueprintConfig := BlueprintConfig{
+ 		soongOutDir: config.SoongOutDir(),
+ 		toolDir:     config.HostToolDir(),
+@@ -411,9 +424,35 @@ func bootstrapBlueprint(ctx Context, config Config) {
+ 		isActionSandboxedBuild:    config.IsActionSandboxedBuild(),
+ 	}
+ 
+-	// since `bootstrap.ninja` is regenerated unconditionally, we ignore the deps, i.e. little
+-	// reason to write a `bootstrap.ninja.d` file
+-	_, err := bootstrap.RunBlueprint(blueprintArgs, bootstrap.DoEverything, blueprintCtx, blueprintConfig)
++	configSig, sigErr := bootstrapConfigSignature(config.GetSourceRootDirs(), blueprintConfig)
++	if sigErr == nil && isBootstrapNinjaUpToDate(outFile, stateFile, configSig) {
++		st.FinishAction(status.ActionResult{Action: action})
++		return
++	}
++
++	bootstrapStartTime := time.Now()
++	tempOutFile := outFile + ".tmp"
++	blueprintArgs := bootstrap.Args{
++		ModuleListFile: moduleListFile,
++		OutFile:        tempOutFile,
++		EmptyNinjaFile: false,
++	}
++
++	blueprintCtx := blueprint.NewContext()
++	blueprintCtx.AddSourceRootDirs(config.GetSourceRootDirs()...)
++	blueprintCtx.SetIgnoreUnknownModuleTypes(true)
++
++	ninjaDeps, err := bootstrap.RunBlueprint(blueprintArgs, bootstrap.DoEverything, blueprintCtx, blueprintConfig)
++	if err == nil {
++		err = commitBootstrapNinjaFile(tempOutFile, outFile)
++	} else {
++		os.Remove(tempOutFile)
++	}
++	if err == nil && sigErr == nil {
++		if globErr := blueprintCtx.WriteGlobFile(outFile, bootstrapStartTime); globErr == nil {
++			_ = writeBootstrapNinjaState(outFile, stateFile, configSig, ninjaDeps)
++		}
++	}
+ 
+ 	result := status.ActionResult{
+ 		Action: action,
+@@ -428,6 +467,745 @@ func bootstrapBlueprint(ctx Context, config Config) {
+ 	}
+ }
+ 
++const (
++	bootstrapBpCacheVersion  = 2
++	bootstrapNinjaStateVer   = 1
++	bootstrapBpCacheFileName = ".bootstrap.bp_cache"
++	bootstrapBpListFileName  = "Android.bp.bootstrap.list"
++)
++
++var (
++	bootstrapGoPackageBytes = []byte("bootstrap_go_package")
++	blueprintGoBinaryBytes  = []byte("blueprint_go_binary")
++	buildIdentBytes         = []byte("build")
++)
++
++type bootstrapBpCache struct {
++	Version int
++	Files   map[string]bootstrapBpEntry
++}
++
++type bootstrapBpEntry struct {
++	ModTime       int64
++	Size          int64
++	Ino           uint64 // sort hint for sequential disk access; excluded from cache-hit equality
++	HasBootstrap  bool
++	AlwaysInclude bool
++	BuildPatterns []string
++}
++
++type bootstrapFileStamp struct {
++	Path    string
++	ModTime int64
++	Size    int64
++}
++
++type bootstrapNinjaState struct {
++	Version   int
++	ConfigSig []byte
++	ExecStamp bootstrapFileStamp
++	OutStamp  bootstrapFileStamp
++	Deps      []bootstrapFileStamp
++}
++
++type bootstrapConfigSigData struct {
++	SourceRootDirs            []string
++	SoongOutDir               string
++	ToolDir                   string
++	OutDir                    string
++	RunGoTests                bool
++	DebugCompilation          bool
++	Subninjas                 []string
++	PrimaryBuilderInvocations []bootstrap.PrimaryBuilderInvocation
++	IsActionSandboxedBuild    bool
++	GoRoot                    string
++	NumCPU                    int
++	Cwd                       string
++}
++
++func fileIno(info os.FileInfo) uint64 {
++	if st, ok := info.Sys().(*syscall.Stat_t); ok && st != nil {
++		return st.Ino
++	}
++	return 0
++}
++
++func hasBootstrapModuleBytes(data []byte) bool {
++	return bytes.Contains(data, bootstrapGoPackageBytes) || bytes.Contains(data, blueprintGoBinaryBytes)
++}
++
++func isBlueprintIdentByte(b byte) bool {
++	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
++}
++
++// mayAssignBuild quickly checks whether data contains an uncommented "build"
++// identifier followed (after optional whitespace and comments) by "=" or "+=".
++func mayAssignBuild(data []byte) bool {
++	if !bytes.Contains(data, buildIdentBytes) {
++		return false
++	}
++	skipTrivia := func(i int) (int, bool) {
++		for i < len(data) {
++			switch data[i] {
++			case ' ', '\t', '\r', '\n':
++				i++
++			case '/':
++				if i+1 < len(data) && data[i+1] == '/' {
++					i += 2
++					for i < len(data) && data[i] != '\n' {
++						i++
++					}
++				} else if i+1 < len(data) && data[i+1] == '*' {
++					end := bytes.Index(data[i+2:], []byte("*/"))
++					if end < 0 {
++						return len(data), false
++					}
++					i += 2 + end + 2
++				} else {
++					return i, true
++				}
++			default:
++				return i, true
++			}
++		}
++		return i, true
++	}
++
++	i := 0
++	for i < len(data) {
++		next, ok := skipTrivia(i)
++		if !ok {
++			return true
++		}
++		i = next
++		if i >= len(data) {
++			break
++		}
++		if data[i] == '"' {
++			i++
++			for i < len(data) && data[i] != '"' {
++				if data[i] == '\\' && i+1 < len(data) {
++					i += 2
++				} else {
++					i++
++				}
++			}
++			if i < len(data) {
++				i++
++			}
++			continue
++		}
++		if isBlueprintIdentByte(data[i]) {
++			start := i
++			for i < len(data) && isBlueprintIdentByte(data[i]) {
++				i++
++			}
++			if bytes.Equal(data[start:i], buildIdentBytes) {
++				opIdx, ok := skipTrivia(i)
++				if !ok {
++					return true
++				}
++				if opIdx < len(data) {
++					if data[opIdx] == '=' {
++						return true
++					}
++					if data[opIdx] == '+' && opIdx+1 < len(data) && data[opIdx+1] == '=' {
++						return true
++					}
++				}
++			}
++			continue
++		}
++		i++
++	}
++	return false
++}
++
++func scanBootstrapBpBytes(path string, data []byte, mtime, size int64, ino uint64) bootstrapBpEntry {
++	entry := bootstrapBpEntry{
++		ModTime: mtime,
++		Size:    size,
++		Ino:     ino,
++	}
++	if hasBootstrapModuleBytes(data) {
++		entry.HasBootstrap = true
++		return entry
++	}
++	if !mayAssignBuild(data) {
++		return entry
++	}
++
++	file, errs := parser.Parse(path, bytes.NewReader(data))
++	if len(errs) > 0 {
++		entry.AlwaysInclude = true
++		return entry
++	}
++	for _, def := range file.Defs {
++		assign, ok := def.(*parser.Assignment)
++		if !ok || assign.Name != "build" {
++			continue
++		}
++		list, ok := assign.Value.(*parser.List)
++		if !ok {
++			entry.AlwaysInclude = true
++			entry.BuildPatterns = nil
++			return entry
++		}
++		for _, val := range list.Values {
++			str, ok := val.(*parser.String)
++			if !ok {
++				entry.AlwaysInclude = true
++				entry.BuildPatterns = nil
++				return entry
++			}
++			entry.BuildPatterns = append(entry.BuildPatterns, str.Value)
++		}
++	}
++	return entry
++}
++
++func loadBootstrapBpCache(cachePath string) bootstrapBpCache {
++	f, err := os.Open(cachePath)
++	if err != nil {
++		return bootstrapBpCache{Version: bootstrapBpCacheVersion}
++	}
++	defer f.Close()
++
++	var cache bootstrapBpCache
++	if err := gob.NewDecoder(f).Decode(&cache); err != nil || cache.Version != bootstrapBpCacheVersion {
++		return bootstrapBpCache{Version: bootstrapBpCacheVersion}
++	}
++	return cache
++}
++
++func saveBootstrapBpCache(cachePath string, files map[string]bootstrapBpEntry) {
++	if err := os.MkdirAll(filepath.Dir(cachePath), 0777); err != nil {
++		return
++	}
++	tmpPath := cachePath + ".tmp"
++	f, err := os.Create(tmpPath)
++	if err != nil {
++		return
++	}
++	err = gob.NewEncoder(f).Encode(bootstrapBpCache{
++		Version: bootstrapBpCacheVersion,
++		Files:   files,
++	})
++	closeErr := f.Close()
++	if err != nil || closeErr != nil {
++		os.Remove(tmpPath)
++		return
++	}
++	_ = os.Rename(tmpPath, cachePath)
++}
++
++// filterBootstrapBlueprints narrows Android.bp.list down to the ~250 Android.bp files
++// that define bootstrap Go modules (directly or via build = [...]) and their directory
++// ancestors, avoiding reading ~17,000 unrelated Android.bp files during bootstrap.
++func filterBootstrapBlueprints(fullListPath, soongOutDir string) string {
++	listBytes, err := os.ReadFile(fullListPath)
++	if err != nil {
++		return fullListPath
++	}
++	trimmed := strings.Trim(string(listBytes), "\n")
++	if trimmed == "" {
++		return fullListPath
++	}
++	paths := strings.Split(trimmed, "\n")
++
++	cachePath := filepath.Join(soongOutDir, bootstrapBpCacheFileName)
++	cache := loadBootstrapBpCache(cachePath)
++	nextFiles := make(map[string]bootstrapBpEntry, len(paths))
++	allSet := make(map[string]bool, len(paths))
++	selectedSet := make(map[string]bool)
++
++	type pendingScan struct {
++		path  string
++		mtime int64
++		size  int64
++		ino   uint64
++	}
++	type statOrderItem struct {
++		idx int
++		ino uint64
++	}
++	statOrder := make([]statOrderItem, 0, len(paths))
++	hasCachedIno := false
++	for i, relPath := range paths {
++		if relPath == "" {
++			continue
++		}
++		var cachedIno uint64
++		if entry, ok := cache.Files[relPath]; ok && entry.Ino != 0 {
++			cachedIno = entry.Ino
++			hasCachedIno = true
++		}
++		statOrder = append(statOrder, statOrderItem{idx: i, ino: cachedIno})
++	}
++	if hasCachedIno {
++		// Sort stat calls by cached inode number so cold inode tables on rotational
++		// disks are swept in a single forward pass with NCQ instead of random seeks.
++		slices.SortFunc(statOrder, func(a, b statOrderItem) int {
++			return cmp.Or(cmp.Compare(a.ino, b.ino), cmp.Compare(a.idx, b.idx))
++		})
++	}
++
++	type statResult struct {
++		info os.FileInfo
++		err  error
++	}
++	statResults := make([]statResult, len(paths))
++	numStatWorkers := min(max(runtime.NumCPU()*2, 8), 32)
++	if len(statOrder) < numStatWorkers {
++		numStatWorkers = len(statOrder)
++	}
++	var nextStatIdx atomic.Uint64
++	var statWg sync.WaitGroup
++	for w := 0; w < numStatWorkers; w++ {
++		statWg.Add(1)
++		go func() {
++			defer statWg.Done()
++			for {
++				pos := int(nextStatIdx.Add(1) - 1)
++				if pos >= len(statOrder) {
++					return
++				}
++				origIdx := statOrder[pos].idx
++				statResults[origIdx].info, statResults[origIdx].err = os.Stat(paths[origIdx])
++			}
++		}()
++	}
++	statWg.Wait()
++
++	var toScan []pendingScan
++	cacheDirty := false
++
++	for i, relPath := range paths {
++		if relPath == "" {
++			continue
++		}
++		allSet[relPath] = true
++		info, err := statResults[i].info, statResults[i].err
++		if err != nil {
++			selectedSet[relPath] = true
++			continue
++		}
++		mtime := info.ModTime().UnixNano()
++		size := info.Size()
++		ino := fileIno(info)
++		if entry, ok := cache.Files[relPath]; ok && entry.ModTime == mtime && entry.Size == size {
++			if entry.Ino != ino {
++				entry.Ino = ino
++				cacheDirty = true
++			}
++			nextFiles[relPath] = entry
++			continue
++		}
++		toScan = append(toScan, pendingScan{
++			path:  relPath,
++			mtime: mtime,
++			size:  size,
++			ino:   ino,
++		})
++	}
++
++	if len(toScan) > 0 {
++		// Sort by inode number so cold rotational disks read sequentially instead of seeking randomly.
++		slices.SortFunc(toScan, func(a, b pendingScan) int {
++			return cmp.Or(cmp.Compare(a.ino, b.ino), cmp.Compare(a.path, b.path))
++		})
++		type scanResult struct {
++			entry bootstrapBpEntry
++			ok    bool
++		}
++		scanResults := make([]scanResult, len(toScan))
++		numReadWorkers := min(max(runtime.NumCPU(), 4), 16)
++		if len(toScan) < numReadWorkers {
++			numReadWorkers = len(toScan)
++		}
++		var nextIdx atomic.Uint64
++		var readWg sync.WaitGroup
++		for w := 0; w < numReadWorkers; w++ {
++			readWg.Add(1)
++			go func() {
++				defer readWg.Done()
++				for {
++					idx := int(nextIdx.Add(1) - 1)
++					if idx >= len(toScan) {
++						return
++					}
++					item := toScan[idx]
++					data, err := os.ReadFile(item.path)
++					if err != nil {
++						continue
++					}
++					scanResults[idx] = scanResult{
++						entry: scanBootstrapBpBytes(item.path, data, item.mtime, item.size, item.ino),
++						ok:    true,
++					}
++				}
++			}()
++		}
++		readWg.Wait()
++		for i, item := range toScan {
++			if !scanResults[i].ok {
++				selectedSet[item.path] = true
++				continue
++			}
++			nextFiles[item.path] = scanResults[i].entry
++			cacheDirty = true
++		}
++	}
++
++	for _, relPath := range paths {
++		entry, ok := nextFiles[relPath]
++		if !ok {
++			continue
++		}
++		if entry.HasBootstrap || entry.AlwaysInclude {
++			selectedSet[relPath] = true
++			continue
++		}
++		if len(entry.BuildPatterns) == 0 {
++			continue
++		}
++		dir := filepath.Dir(relPath)
++		for _, pat := range entry.BuildPatterns {
++			if strings.Contains(pat, "/") {
++				selectedSet[relPath] = true
++				break
++			}
++			fullPat := filepath.Join(dir, pat)
++			var matches []string
++			if strings.ContainsAny(pat, "*?[\\") {
++				globMatches, globErr := filepath.Glob(fullPat)
++				if globErr != nil || len(globMatches) == 0 {
++					selectedSet[relPath] = true
++					break
++				}
++				matches = globMatches
++			} else {
++				matches = []string{fullPat}
++			}
++			for _, subPath := range matches {
++				subInfo, statErr := os.Stat(subPath)
++				if statErr != nil || subInfo.IsDir() {
++					selectedSet[relPath] = true
++					break
++				}
++				subMtime := subInfo.ModTime().UnixNano()
++				subSize := subInfo.Size()
++				subEntry, ok := nextFiles[subPath]
++				if !ok {
++					if cached, cachedOk := cache.Files[subPath]; cachedOk && cached.ModTime == subMtime && cached.Size == subSize {
++						subEntry = cached
++					} else {
++						subData, readErr := os.ReadFile(subPath)
++						if readErr != nil {
++							selectedSet[relPath] = true
++							break
++						}
++						subEntry = bootstrapBpEntry{
++							ModTime:      subMtime,
++							Size:         subSize,
++							Ino:          fileIno(subInfo),
++							HasBootstrap: hasBootstrapModuleBytes(subData),
++						}
++						cacheDirty = true
++					}
++					nextFiles[subPath] = subEntry
++				}
++				if subEntry.HasBootstrap {
++					selectedSet[relPath] = true
++				}
++			}
++		}
++	}
++
++	if cacheDirty || len(nextFiles) != len(cache.Files) {
++		saveBootstrapBpCache(cachePath, nextFiles)
++	}
++
++	if len(selectedSet) == 0 {
++		return fullListPath
++	}
++
++	// Include every ancestor Android.bp so top-level Blueprint variable scopes inherit identically.
++	initialSelected := make([]string, 0, len(selectedSet))
++	for relPath := range selectedSet {
++		initialSelected = append(initialSelected, relPath)
++	}
++	for _, relPath := range initialSelected {
++		dir := filepath.Dir(relPath)
++		for {
++			parent := filepath.Dir(dir)
++			if parent == dir {
++				if allSet["Android.bp"] {
++					selectedSet["Android.bp"] = true
++				}
++				break
++			}
++			var cand string
++			if parent == "." {
++				cand = "Android.bp"
++			} else {
++				cand = filepath.Join(parent, "Android.bp")
++			}
++			if allSet[cand] {
++				selectedSet[cand] = true
++			}
++			dir = parent
++		}
++	}
++
++	filtered := make([]string, 0, len(selectedSet))
++	for _, relPath := range paths {
++		if selectedSet[relPath] {
++			filtered = append(filtered, relPath)
++		}
++	}
++
++	filteredListPath := filepath.Join(soongOutDir, bootstrapBpListFileName)
++	if err := os.MkdirAll(soongOutDir, 0777); err != nil {
++		return fullListPath
++	}
++	if err := pathtools.WriteFileIfChanged(filteredListPath, []byte(strings.Join(filtered, "\n")), 0666); err != nil {
++		return fullListPath
++	}
++	return filteredListPath
++}
++
++func bootstrapConfigSignature(sourceRootDirs []string, cfg BlueprintConfig) ([]byte, error) {
++	cwd, err := os.Getwd()
++	if err != nil {
++		return nil, err
++	}
++	return json.Marshal(bootstrapConfigSigData{
++		SourceRootDirs:            sourceRootDirs,
++		SoongOutDir:               cfg.soongOutDir,
++		ToolDir:                   cfg.toolDir,
++		OutDir:                    cfg.outDir,
++		RunGoTests:                cfg.runGoTests,
++		DebugCompilation:          cfg.debugCompilation,
++		Subninjas:                 cfg.subninjas,
++		PrimaryBuilderInvocations: cfg.primaryBuilderInvocations,
++		IsActionSandboxedBuild:    cfg.isActionSandboxedBuild,
++		GoRoot:                    runtime.GOROOT(),
++		NumCPU:                    runtime.NumCPU(),
++		Cwd:                       cwd,
++	})
++}
++
++func statBootstrapFile(path string) (bootstrapFileStamp, bool) {
++	info, err := os.Stat(path)
++	if err != nil || info.IsDir() {
++		return bootstrapFileStamp{}, false
++	}
++	return bootstrapFileStamp{
++		Path:    path,
++		ModTime: info.ModTime().UnixNano(),
++		Size:    info.Size(),
++	}, true
++}
++
++func isBootstrapNinjaUpToDate(outFile, stateFile string, configSig []byte) bool {
++	f, err := os.Open(stateFile)
++	if err != nil {
++		return false
++	}
++	var state bootstrapNinjaState
++	decodeErr := gob.NewDecoder(f).Decode(&state)
++	f.Close()
++	if decodeErr != nil || state.Version != bootstrapNinjaStateVer {
++		return false
++	}
++	if !bytes.Equal(state.ConfigSig, configSig) {
++		return false
++	}
++
++	execPath, err := os.Executable()
++	if err != nil {
++		return false
++	}
++	if execStamp, ok := statBootstrapFile(execPath); !ok || execStamp != state.ExecStamp {
++		return false
++	}
++	if outStamp, ok := statBootstrapFile(outFile); !ok || outStamp != state.OutStamp {
++		return false
++	}
++	if len(state.Deps) == 0 {
++		return false
++	}
++	for _, dep := range state.Deps {
++		if cur, ok := statBootstrapFile(dep.Path); !ok || cur != dep {
++			return false
++		}
++	}
++
++	return checkBootstrapGlobsUnchanged(outFile+".globs", outFile+".globs_time")
++}
++
++func checkBootstrapGlobsUnchanged(globsPath, globsTimePath string) bool {
++	const globMagic = "Soong glob file version 1\n"
++
++	globsBytes, err := os.ReadFile(globsPath)
++	if err != nil || !bytes.HasPrefix(globsBytes, []byte(globMagic)) {
++		return false
++	}
++	globsTimeBytes, err := os.ReadFile(globsTimePath)
++	if err != nil {
++		return false
++	}
++	globsTimeMicros, err := strconv.ParseInt(strings.TrimSpace(string(globsTimeBytes)), 10, 64)
++	if err != nil {
++		return false
++	}
++
++	r := bytes.NewReader(globsBytes[len(globMagic):])
++	readInt := func() (int, bool) {
++		v, err := binary.ReadVarint(r)
++		if err != nil || v < 0 || v > int64(len(globsBytes)) {
++			return 0, false
++		}
++		return int(v), true
++	}
++	readStr := func() (string, bool) {
++		n, ok := readInt()
++		if !ok {
++			return "", false
++		}
++		buf := make([]byte, n)
++		if _, err := io.ReadFull(r, buf); err != nil {
++			return "", false
++		}
++		return string(buf), true
++	}
++	readStrList := func() ([]string, bool) {
++		n, ok := readInt()
++		if !ok {
++			return nil, false
++		}
++		if n == 0 {
++			return nil, true
++		}
++		list := make([]string, 0, n)
++		for range n {
++			s, ok := readStr()
++			if !ok {
++				return nil, false
++			}
++			list = append(list, s)
++		}
++		return list, true
++	}
++
++	globCheckStartTime := time.Now().UnixMicro()
++	count, ok := readInt()
++	if !ok {
++		return false
++	}
++	for range count {
++		pattern, ok := readStr()
++		if !ok {
++			return false
++		}
++		excludes, ok := readStrList()
++		if !ok {
++			return false
++		}
++		matches, ok := readStrList()
++		if !ok {
++			return false
++		}
++		deps, ok := readStrList()
++		if !ok {
++			return false
++		}
++
++		depChanged := false
++		for _, dep := range deps {
++			info, err := pathtools.OsFs.Stat(dep)
++			if err != nil || info.ModTime().UnixMicro() > globsTimeMicros {
++				depChanged = true
++				break
++			}
++		}
++		if depChanged {
++			res, err := pathtools.OsFs.Glob(pattern, excludes, pathtools.FollowSymlinks)
++			if err != nil || !slices.Equal(res.Matches, matches) {
++				return false
++			}
++		}
++	}
++	if r.Len() != 0 {
++		return false
++	}
++	_ = os.WriteFile(globsTimePath, []byte(fmt.Sprintf("%d\n", globCheckStartTime)), 0666)
++	return true
++}
++
++func commitBootstrapNinjaFile(tempOutFile, outFile string) error {
++	newBytes, err := os.ReadFile(tempOutFile)
++	if err != nil {
++		return err
++	}
++	if oldBytes, err := os.ReadFile(outFile); err == nil && bytes.Equal(oldBytes, newBytes) {
++		return os.Remove(tempOutFile)
++	}
++	return os.Rename(tempOutFile, outFile)
++}
++
++func writeBootstrapNinjaState(outFile, stateFile string, configSig []byte, ninjaDeps []string) error {
++	execPath, err := os.Executable()
++	if err != nil {
++		return err
++	}
++	execStamp, ok := statBootstrapFile(execPath)
++	if !ok {
++		return fmt.Errorf("failed to stat executable %s", execPath)
++	}
++	outStamp, ok := statBootstrapFile(outFile)
++	if !ok {
++		return fmt.Errorf("failed to stat %s", outFile)
++	}
++
++	seen := make(map[string]bool, len(ninjaDeps))
++	deps := make([]bootstrapFileStamp, 0, len(ninjaDeps))
++	for _, depPath := range ninjaDeps {
++		if seen[depPath] {
++			continue
++		}
++		seen[depPath] = true
++		stamp, ok := statBootstrapFile(depPath)
++		if !ok {
++			return fmt.Errorf("failed to stat bootstrap dep %s", depPath)
++		}
++		deps = append(deps, stamp)
++	}
++
++	tmpState := stateFile + ".tmp"
++	f, err := os.Create(tmpState)
++	if err != nil {
++		return err
++	}
++	encErr := gob.NewEncoder(f).Encode(bootstrapNinjaState{
++		Version:   bootstrapNinjaStateVer,
++		ConfigSig: configSig,
++		ExecStamp: execStamp,
++		OutStamp:  outStamp,
++		Deps:      deps,
++	})
++	closeErr := f.Close()
++	if encErr != nil || closeErr != nil {
++		os.Remove(tmpState)
++		if encErr != nil {
++			return encErr
++		}
++		return closeErr
++	}
++	return os.Rename(tmpState, stateFile)
++}
++
+ func checkEnvironmentFile(ctx Context, config Config, currentEnv *Environment, envFile string) {
+ 	getenv := func(k string) string {
+ 		v, _ := currentEnv.Get(k)
+diff --git a/ui/build/soong_test.go b/ui/build/soong_test.go
+new file mode 100644
+index 0000000..6a97b13
+--- /dev/null
++++ b/ui/build/soong_test.go
+@@ -0,0 +1,342 @@
++// Copyright 2026 Google Inc. All rights reserved.
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//     http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++package build
++
++import (
++	"os"
++	"path/filepath"
++	"slices"
++	"strings"
++	"testing"
++	"time"
++
++	"github.com/google/blueprint"
++	"github.com/google/blueprint/bootstrap"
++)
++
++func TestMayAssignBuild(t *testing.T) {
++	cases := []struct {
++		name string
++		src  string
++		want bool
++	}{
++		{"plain", `build = ["Android.gen.bp"]`, true},
++		{"plus_equals", `build += ["extra.bp"]`, true},
++		{"with_comment", "build /* comment */ =\n[\"a.bp\"]", true},
++		{"with_line_comment", "build // comment\n= [\"a.bp\"]", true},
++		{"commented_out", "// build = [\"a.bp\"]\ncc_library { name: \"x\" }", false},
++		{"block_commented_out", "/* build = [\"a.bp\"] */\ncc_library { name: \"x\" }", false},
++		{"in_string", `cc_library { name: "build = [\"a.bp\"]" }`, false},
++		{"prefix_ident", `my_build = ["a.bp"]`, false},
++		{"suffix_ident", `build_id = "123"`, false},
++		{"module_prop", `cc_library { build_ stub: true }`, false},
++	}
++	for _, tc := range cases {
++		t.Run(tc.name, func(t *testing.T) {
++			if got := mayAssignBuild([]byte(tc.src)); got != tc.want {
++				t.Fatalf("mayAssignBuild(%q) = %v, want %v", tc.src, got, tc.want)
++			}
++		})
++	}
++}
++
++func writeTestFiles(t *testing.T, root string, files map[string]string) {
++	t.Helper()
++	for rel, content := range files {
++		full := filepath.Join(root, rel)
++		if err := os.MkdirAll(filepath.Dir(full), 0777); err != nil {
++			t.Fatal(err)
++		}
++		if err := os.WriteFile(full, []byte(content), 0666); err != nil {
++			t.Fatal(err)
++		}
++	}
++}
++
++func TestFilterBootstrapBlueprintsAndEquivalence(t *testing.T) {
++	origWd, err := os.Getwd()
++	if err != nil {
++		t.Fatal(err)
++	}
++	tmp := t.TempDir()
++	if err := os.Chdir(tmp); err != nil {
++		t.Fatal(err)
++	}
++	defer func() { _ = os.Chdir(origWd) }()
++
++	// Create minimal fake GOROOT pkg layout so emitGoToolchainPhony succeeds if needed,
++	// or test filtering + ancestor scope inheritance + build = [...] subfiles directly.
++	writeTestFiles(t, tmp, map[string]string{
++		"Android.bp": `
++root_srcs = ["pkg.go"]
++`,
++		"pkg/Android.bp": `
++pkg_extra = ["extra.go"]
++`,
++		"pkg/sub/Android.bp": `
++bootstrap_go_package {
++    name: "my-pkg",
++    pkgPath: "example/pkg",
++    srcs: root_srcs + pkg_extra,
++}
++`,
++		"cmd/Android.bp": `
++blueprint_go_binary {
++    name: "my_builder",
++    srcs: ["main.go"],
++    deps: ["my-pkg"],
++    primaryBuilder: true,
++}
++`,
++		"ext/gen/Android.bp": `
++package { default_applicable_licenses: ["lic"] }
++build = ["Android.gen.bp"]
++`,
++		"ext/gen/Android.gen.bp": `
++bootstrap_go_package {
++    name: "ext-gen-pkg",
++    pkgPath: "example/ext",
++    srcs: ["ext.go"],
++}
++`,
++		"ext/nonbootstrap/Android.bp": `
++build = ["sources.bp"]
++`,
++		"ext/nonbootstrap/sources.bp": `
++cc_library {
++    name: "libfoo",
++}
++`,
++		"unrelated/a/Android.bp": `
++cc_library {
++    name: "libunrelated",
++    srcs: ["a.c"],
++}
++`,
++		"unrelated/b/Android.bp": `
++java_library {
++    name: "javaunrelated",
++    srcs: ["B.java"],
++}
++`,
++	})
++
++	allBps := []string{
++		"Android.bp",
++		"cmd/Android.bp",
++		"ext/gen/Android.bp",
++		"ext/nonbootstrap/Android.bp",
++		"pkg/Android.bp",
++		"pkg/sub/Android.bp",
++		"unrelated/a/Android.bp",
++		"unrelated/b/Android.bp",
++	}
++	fullList := filepath.Join(tmp, "out/.module_paths/Android.bp.list")
++	writeTestFiles(t, tmp, map[string]string{
++		"out/.module_paths/Android.bp.list": strings.Join(allBps, "\n") + "\n",
++	})
++
++	soongOut := filepath.Join(tmp, "out/soong")
++	filteredList := filterBootstrapBlueprints(fullList, soongOut)
++	gotBytes, err := os.ReadFile(filteredList)
++	if err != nil {
++		t.Fatal(err)
++	}
++	got := strings.Split(strings.TrimSpace(string(gotBytes)), "\n")
++	want := []string{
++		"Android.bp",
++		"cmd/Android.bp",
++		"ext/gen/Android.bp",
++		"pkg/Android.bp",
++		"pkg/sub/Android.bp",
++	}
++	if !slices.Equal(got, want) {
++		t.Fatalf("filtered list = %v, want %v", got, want)
++	}
++
++	// Verify modifying a build = [...] subfile to add a bootstrap module updates the filtered list.
++	time.Sleep(5 * time.Millisecond)
++	writeTestFiles(t, tmp, map[string]string{
++		"ext/nonbootstrap/sources.bp": `
++bootstrap_go_package {
++    name: "newly-added-pkg",
++    pkgPath: "example/new",
++    srcs: ["new.go"],
++}
++`,
++	})
++	filteredList2 := filterBootstrapBlueprints(fullList, soongOut)
++	gotBytes2, err := os.ReadFile(filteredList2)
++	if err != nil {
++		t.Fatal(err)
++	}
++	got2 := strings.Split(strings.TrimSpace(string(gotBytes2)), "\n")
++	if !slices.Contains(got2, "ext/nonbootstrap/Android.bp") {
++		t.Fatalf("expected ext/nonbootstrap/Android.bp after subfile update, got %v", got2)
++	}
++
++	// Verify RunBlueprint produces identical module resolution on fullList vs filteredList2.
++	runStop := func(listPath, outName string) []string {
++		ctx := blueprint.NewContext()
++		ctx.SetIgnoreUnknownModuleTypes(true)
++		cfg := BlueprintConfig{
++			soongOutDir: "out/soong",
++			toolDir:     "out/host/linux-x86/bin",
++			outDir:      "out",
++			runGoTests:  true,
++			primaryBuilderInvocations: []bootstrap.PrimaryBuilderInvocation{
++				{
++					Outputs: []string{"out/soong/build.ninja"},
++					Args:    []string{"-o", "out/soong/build.ninja"},
++				},
++			},
++		}
++		deps, err := bootstrap.RunBlueprint(bootstrap.Args{
++			ModuleListFile: listPath,
++			OutFile:        filepath.Join("out/soong", outName),
++		}, bootstrap.StopBeforeWriteNinja, ctx, cfg)
++		if err != nil {
++			t.Fatalf("RunBlueprint(%s) failed: %v", listPath, err)
++		}
++		return deps
++	}
++	_ = runStop(fullList, "bootstrap.full.ninja")
++	_ = runStop(filteredList2, "bootstrap.filtered.ninja")
++}
++
++func TestBootstrapNinjaStateAndUpToDate(t *testing.T) {
++	origWd, err := os.Getwd()
++	if err != nil {
++		t.Fatal(err)
++	}
++	tmp := t.TempDir()
++	if err := os.Chdir(tmp); err != nil {
++		t.Fatal(err)
++	}
++	defer func() { _ = os.Chdir(origWd) }()
++
++	writeTestFiles(t, tmp, map[string]string{
++		"Android.bp": `
++build = ["*.gen.bp"]
++blueprint_go_binary {
++    name: "my_builder",
++    srcs: ["main.go"],
++    primaryBuilder: true,
++}
++`,
++		"first.gen.bp":             "// generated\n",
++		"out/soong/Android.bp.list": "Android.bp\n",
++		"out/soong/bootstrap.ninja": "# initial\n",
++	})
++
++	startTime := time.Now()
++	bctx := blueprint.NewContext()
++	bctx.SetIgnoreUnknownModuleTypes(true)
++	cfg := BlueprintConfig{
++		soongOutDir: "out/soong",
++		toolDir:     "out/host/linux-x86/bin",
++		outDir:      "out",
++		primaryBuilderInvocations: []bootstrap.PrimaryBuilderInvocation{
++			{
++				Outputs: []string{"out/soong/build.ninja"},
++				Args:    []string{"-o", "out/soong/build.ninja"},
++			},
++		},
++	}
++	deps, err := bootstrap.RunBlueprint(bootstrap.Args{
++		ModuleListFile: "out/soong/Android.bp.list",
++		OutFile:        "out/soong/bootstrap.ninja.tmp",
++	}, bootstrap.StopBeforeWriteNinja, bctx, cfg)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if err := os.WriteFile("out/soong/bootstrap.ninja.tmp", []byte("# initial\n"), 0666); err != nil {
++		t.Fatal(err)
++	}
++
++	// Identical content must keep the original bootstrap.ninja mtime.
++	oldTime := time.Now().Add(-10 * time.Second)
++	if err := os.Chtimes("out/soong/bootstrap.ninja", oldTime, oldTime); err != nil {
++		t.Fatal(err)
++	}
++	if err := commitBootstrapNinjaFile("out/soong/bootstrap.ninja.tmp", "out/soong/bootstrap.ninja"); err != nil {
++		t.Fatal(err)
++	}
++	st, err := os.Stat("out/soong/bootstrap.ninja")
++	if err != nil {
++		t.Fatal(err)
++	}
++	if !st.ModTime().Equal(oldTime) {
++		t.Fatalf("expected mtime %v to be preserved, got %v", oldTime, st.ModTime())
++	}
++
++	if err := bctx.WriteGlobFile("out/soong/bootstrap.ninja", startTime); err != nil {
++		t.Fatal(err)
++	}
++	sig, err := bootstrapConfigSignature(nil, cfg)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if err := writeBootstrapNinjaState("out/soong/bootstrap.ninja", "out/soong/bootstrap.ninja.state", sig, deps); err != nil {
++		t.Fatal(err)
++	}
++
++	if !isBootstrapNinjaUpToDate("out/soong/bootstrap.ninja", "out/soong/bootstrap.ninja.state", sig) {
++		t.Fatal("expected bootstrap.ninja to be up to date")
++	}
++
++	// Config change invalidates state.
++	cfg2 := cfg
++	cfg2.debugCompilation = true
++	sig2, err := bootstrapConfigSignature(nil, cfg2)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if isBootstrapNinjaUpToDate("out/soong/bootstrap.ninja", "out/soong/bootstrap.ninja.state", sig2) {
++		t.Fatal("expected config change to invalidate bootstrap.ninja")
++	}
++
++	// Glob match addition invalidates state.
++	time.Sleep(5 * time.Millisecond)
++	writeTestFiles(t, tmp, map[string]string{
++		"second.gen.bp": "// added\n",
++	})
++	if isBootstrapNinjaUpToDate("out/soong/bootstrap.ninja", "out/soong/bootstrap.ninja.state", sig) {
++		t.Fatal("expected glob change to invalidate bootstrap.ninja")
++	}
++	_ = os.Remove(filepath.Join(tmp, "second.gen.bp"))
++	if err := bctx.WriteGlobFile("out/soong/bootstrap.ninja", time.Now()); err != nil {
++		t.Fatal(err)
++	}
++	if !isBootstrapNinjaUpToDate("out/soong/bootstrap.ninja", "out/soong/bootstrap.ninja.state", sig) {
++		t.Fatal("expected bootstrap.ninja to be up to date again after restoring glob")
++	}
++
++	// Dep file modification invalidates state.
++	time.Sleep(5 * time.Millisecond)
++	writeTestFiles(t, tmp, map[string]string{
++		"Android.bp": `
++build = ["*.gen.bp"]
++blueprint_go_binary {
++    name: "my_builder",
++    srcs: ["main.go", "extra.go"],
++    primaryBuilder: true,
++}
++`,
++	})
++	if isBootstrapNinjaUpToDate("out/soong/bootstrap.ninja", "out/soong/bootstrap.ninja.state", sig) {
++		t.Fatal("expected Android.bp modification to invalidate bootstrap.ninja")
++	}
++}

@@ -1,0 +1,12 @@
+--- a/ui/build/build.go
++++ b/ui/build/build.go
+@@ -53,7 +53,8 @@ func SetupOutDir(ctx Context, config Config) {
+ 		ctx.Fatalln("Missing BUILD_DATETIME_FILE")
+ 	}
+ 
+-	writeValueIfChanged(ctx, filepath.Join(config.OutDir(), "file_name_tag.txt"), config.DistFileNameTag())
++	// Keep file_name_tag.txt static so changing BUILD_NUMBER does not trigger Kati regeneration.
++	writeValueIfChanged(ctx, filepath.Join(config.OutDir(), "file_name_tag.txt"), "foxirom")
+ 	// Write the build number to a file so it can be read back in
+ 	// without changing the command line every time.  Avoids rebuilds
+ 	// when using ninja.
