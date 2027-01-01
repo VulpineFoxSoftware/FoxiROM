@@ -1,0 +1,84 @@
+--- a/init/property_service.cpp
++++ b/init/property_service.cpp
+@@ -1364,3 +1364,48 @@ static void ProcessKernelDt()
++static const std::vector<std::pair<std::string, std::string>>& GetBootPropOverrides() {
++    static const std::vector<std::pair<std::string, std::string>> kOverrides = {
++        {"ro.boot.verifiedbootstate", "green"},
++        {"ro.boot.vbmeta.device_state", "locked"},
++        {"ro.boot.verifiedbootstate", "green"},
++        {"ro.boot.veritymode", "enforcing"},
++        {"ro.boot.flash.locked", "1"},
++    };
++    return kOverrides;
++}
++
++static const std::vector<std::pair<std::string, std::string>>& GetBootPropOverridesOnly() {
++    static const std::vector<std::pair<std::string, std::string>> kOverrides = {
++        {"ro.boot.hwc", "GLOBAL"},
++        {"ro.boot.hwcountry", "GLOBAL"},
++        {"ro.boot.warranty_bit", "0"},
++    };
++    return kOverrides;
++}
++
++static void SetBootProperty(const std::string& suffix, const std::string& value) {
++    const std::string key = "ro.boot." + suffix;
++    for (const auto& [target_key, override_val] : GetBootPropOverrides()) {
++        if (key == target_key) {
++            InitPropertySet(key, override_val);
++            return;
++        }
++    }
++    for (const auto& [target_key, override_val] : GetBootPropOverridesOnly()) {
++        if (key == target_key) {
++            InitPropertySet(key, override_val);
++            return;
++        }
++    }
++    InitPropertySet(key, value);
++}
++
++static void ApplyMissingBootProperties() {
++    for (const auto& [key, val] : GetBootPropOverrides()) {
++        if (GetProperty(key, "").empty()) {
++            InitPropertySet(key, val);
++        }
++    }
++}
++
+ static void ProcessKernelDt() {
+     if (!is_android_dt_value_expected("compatible", "android,firmware")) {
+         return;
+@@ -1383,7 +1428,7 @@ static void ProcessKernelDt()
+         android::base::ReadFileToString(file_name, &dt_file);
+         std::replace(dt_file.begin(), dt_file.end(), ',', '.');
+ 
+-        InitPropertySet("ro.boot."s + dp->d_name, dt_file);
++        SetBootProperty(dp->d_name, dt_file);
+     }
+ }
+ 
+@@ -1392,6 +1437,6 @@ constexpr auto ANDROIDBOOT_PREFIX = "androidboot."sv;
+ static void ProcessKernelCmdline() {
+     android::fs_mgr::ImportKernelCmdline([&](const std::string& key, const std::string& value) {
+         if (StartsWith(key, ANDROIDBOOT_PREFIX)) {
+-            InitPropertySet("ro.boot." + key.substr(ANDROIDBOOT_PREFIX.size()), value);
++            SetBootProperty(key.substr(ANDROIDBOOT_PREFIX.size()), value);
+         }
+     });
+@@ -1401,7 +1446,7 @@ static void ProcessBootconfig()
+ static void ProcessBootconfig() {
+     android::fs_mgr::ImportBootconfig([&](const std::string& key, const std::string& value) {
+         if (StartsWith(key, ANDROIDBOOT_PREFIX)) {
+-            InitPropertySet("ro.boot." + key.substr(ANDROIDBOOT_PREFIX.size()), value);
++            SetBootProperty(key.substr(ANDROIDBOOT_PREFIX.size()), value);
+         }
+     });
+ }
+@@ -1426,5 +1471,6 @@ void PropertyInit()
+     ProcessBootconfig();
+     ProcessKernelCmdline();
++    ApplyMissingBootProperties();
+ 
+     vendor_process_bootenv();
+ 
