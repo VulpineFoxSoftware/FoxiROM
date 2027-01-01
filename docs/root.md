@@ -17,7 +17,7 @@ user allows root. Only these apps and the ones of the system can see that this p
 something defines it. Play services and the Play Store never can. It's defined in `HiddenPermissions.kt` and nowhere
 else, because apps can read the files of the system.
 
-Many apps use root, but don't have this permission in their manifest. `vendor/lineage/appfixes/foxirom-appfixes.xml` is
+Many apps use root, but don't have this permission in their manifest. `foxirom/appfixes/foxirom-appfixes.xml` is
 the list of the ones which get it anyway.
 
 `/product/etc/private` is for files which other apps shouldn't read. Only the system and the same apps can open it.

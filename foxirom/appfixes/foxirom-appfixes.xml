@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+     SPDX-License-Identifier: Apache-2.0
+-->
+
+<!-- Changes to installed apps, made each time when Android reads them. The APK stays as it is. See AppFixes.java.
+
+     add-permission: as if the app had this permission in its manifest. The user still has to allow the ones which need
+                     that, and signature permissions still need the signature. -->
+<appfixes>
+    <!-- Apps which use su, but don't say it. Without this they can't look into /system/xbin and don't find it. The user
+         still has to allow root for each one.
+         Not in here: Magisk, KernelSU and APatch, they bring their own su. -->
+    <add-permission name="android.permission.ACCESS_SUPERUSER">
+        <!-- adb -->
+        <app package="com.android.shell" />
+
+        <app package="com.aistra.hail" />
+        <app package="com.dergoogler.mmrl" />
+        <app package="com.fox2code.mmm" />
+        <app package="com.fox2code.mmm.fdroid" />
+        <app package="com.fox2code.mmm.play" />
+        <app package="com.github.capntrips.kernelflasher" />
+        <app package="com.machiav3lli.backup" />
+        <app package="com.machiav3lli.backup.neo" />
+        <app package="com.rosan.installer.x" />
+        <app package="com.rosan.installer.x.revived" />
+        <app package="com.smartpack.busyboxinstaller" />
+        <app package="com.smartpack.packagemanager" />
+        <app package="com.smartpack.packagemanager.pro" />
+        <app package="com.termux" />
+        <app package="com.xayah.databackup.alpha" />
+        <app package="com.xayah.databackup.foss" />
+        <app package="com.xayah.databackup.premium" />
+        <app package="dev.ukanth.ufirewall" />
+        <app package="dev.ukanth.ufirewall.donate" />
+        <app package="eu.darken.sdmse" />
+        <app package="io.github.muntashirakon.AppManager" />
+        <app package="james.dsp" />
+        <app package="mattecarra.accapp" />
+        <app package="me.zhanghai.android.files" />
+        <app package="moe.shizuku.privileged.api" />
+        <app package="org.adaway" />
+    </add-permission>
+</appfixes>

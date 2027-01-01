@@ -1,0 +1,20 @@
+//
+// SPDX-License-Identifier: Apache-2.0
+//
+
+package {
+    default_applicable_licenses: ["foxirom_appfixes_license"],
+}
+
+license {
+    name: "foxirom_appfixes_license",
+    license_kinds: ["SPDX-license-identifier-Apache-2.0"],
+}
+
+prebuilt_etc {
+    name: "foxirom-appfixes.xml",
+    src: "foxirom-appfixes.xml",
+    filename_from_src: true,
+    relative_install_path: "private",
+    product_specific: true,
+}

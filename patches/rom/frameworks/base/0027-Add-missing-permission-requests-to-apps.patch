@@ -1,6 +1,6 @@
 Subject: [PATCH] Add missing permission requests to apps
 
-Many apps use root without ACCESS_SUPERUSER in their manifest. The list is in vendor/lineage/appfixes. Other apps can't
+Many apps use root without ACCESS_SUPERUSER in their manifest. The list is in foxirom/appfixes. Other apps can't
 see the added permission.
 ---
 diff --git a/core/java/com/android/internal/pm/parsing/pkg/ParsedPackage.java b/core/java/com/android/internal/pm/parsing/pkg/ParsedPackage.java
