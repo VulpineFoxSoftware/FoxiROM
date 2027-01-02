@@ -134,44 +134,7 @@ _has_kernel_patches() {
 # Repositories which several devices need are only in it once. To get rid of a device, delete its files in
 # build/known-devices.
 _write_manifest() {
-  python3 - "$_rom/.repo" "$_known_dir"/*.xml > "$_manifest.new" <<'EOF' || return 1
-import os
-import sys
-import xml.etree.ElementTree as ET
-
-merged = ET.Element("manifest")
-seen = {}
-for file in sys.argv[2:]:
-    for element in ET.parse(file).getroot():
-        element.tail = None
-        key = (element.tag, element.get("path") or element.get("name"))
-        content = ET.tostring(element)
-        if key not in seen:
-            seen[key] = (content, file)
-            merged.append(element)
-        elif seen[key][0] != content:
-            sys.exit(f"{file} and {seen[key][1]} want different versions of {key[1]}. "
-                     "Delete the files of the device which you don't need.")
-
-# repo refuses a manifest with the same path twice. LineageOS had that in a list of a kernel once. Then use a copy
-# of the list with only the first one, until it's fixed there.
-for include in merged.findall("include"):
-    name = include.get("name")
-    file = os.path.join(sys.argv[1], name)
-    projects = list(ET.parse(file).getroot()) if os.path.isfile(file) else []
-    first = {}
-    for project in projects:
-        first.setdefault((project.tag, project.get("path") or project.get("name")), project)
-    if len(first) != len(projects):
-        for project in projects:
-            path = project.get("path") or project.get("name")
-            if first[project.tag, path] is not project:
-                print(f"{name} has {path} twice, not using {project.get('name')}", file=sys.stderr)
-        merged.remove(include)
-        merged.extend(first.values())
-ET.indent(merged)
-print(ET.tostring(merged, encoding="unicode"))
-EOF
+  python3 "$_scripts/write-manifest.py" "$_rom/.repo" "$_known_dir"/*.xml > "$_manifest.new" || return 1
   mv "$_manifest.new" "$_manifest"
 }
 
@@ -227,53 +190,7 @@ _download() {
 # Syncs directory $1 into $2 in-place without recreating unchanged directories (preserving inodes for Soong's Finder).
 # Remaining arguments are relative paths inside $2 managed by the caller and left alone during cleanup.
 _sync_dir_inplace() {
-  python3 - "$@" <<'EOF'
-import os
-import shutil
-import sys
-
-src, dst, keep = sys.argv[1], sys.argv[2], set(sys.argv[3:])
-expected_files, expected_dirs = set(keep), {"."}
-for rel in keep:
-    d = os.path.dirname(rel)
-    while d:
-        expected_dirs.add(d)
-        d = os.path.dirname(d)
-
-os.makedirs(dst, exist_ok=True)
-for root, dirs, files in os.walk(src):
-    rel_root = os.path.relpath(root, src)
-    expected_dirs.add(rel_root)
-    dst_root = dst if rel_root == "." else os.path.join(dst, rel_root)
-    os.makedirs(dst_root, exist_ok=True)
-    for name in files:
-        rel_file = name if rel_root == "." else f"{rel_root}/{name}"
-        if rel_file in keep:
-            continue
-        expected_files.add(rel_file)
-        sfile = os.path.join(root, name)
-        dfile = os.path.join(dst_root, name)
-        sst = os.lstat(sfile)
-        try:
-            dst_st = os.lstat(dfile)
-            if dst_st.st_size == sst.st_size and dst_st.st_mtime_ns == sst.st_mtime_ns:
-                continue
-            os.unlink(dfile)
-        except FileNotFoundError:
-            pass
-        shutil.copy2(sfile, dfile, follow_symlinks=False)
-
-for root, dirs, files in os.walk(dst, topdown=False):
-    rel_root = os.path.relpath(root, dst)
-    for name in files:
-        rel_file = name if rel_root == "." else f"{rel_root}/{name}"
-        if rel_file not in expected_files:
-            os.unlink(os.path.join(root, name))
-    for name in dirs:
-        rel_dir = name if rel_root == "." else f"{rel_root}/{name}"
-        if rel_dir not in expected_dirs:
-            shutil.rmtree(os.path.join(root, name))
-EOF
+  python3 "$_scripts/sync-dir-inplace.py" "$@"
 }
 
 # Puts microg/ and the original apps from release.txt into the ROM. They keep their date, so nothing is built again.
@@ -343,22 +260,7 @@ _add_apps() {
 _patchset_id() {
   {
     echo "$DEVICE $LINEAGE_BRANCH"
-    python3 - <(_selected_patches) "$_patch_dir" <<'EOF'
-import sys
-
-patches_file, prefix = sys.argv[1], sys.argv[2] + "/"
-out = sys.stdout.buffer
-with open(patches_file, encoding="utf-8") as pf:
-    for line in pf:
-        patch = line.rstrip("\n").split("|", 1)[0]
-        if not patch:
-            continue
-        rel = patch[len(prefix):] if patch.startswith(prefix) else patch
-        out.write(f"{rel}\n".encode())
-        with open(patch, "rb") as f:
-            while chunk := f.read(262144):
-                out.write(chunk)
-EOF
+    python3 "$_scripts/patchset-id.py" <(_selected_patches) "$_patch_dir"
     cat "$_translations"/{own,generated}/*.xml 2>/dev/null
     echo "microG $BUNDLE_MICROG"
     echo "appsource $DOWNLOAD_APPS"
@@ -407,46 +309,7 @@ _reset_repos() {
 _check_patched_repos() {
   local _problems=""
   [ -s "$_patched_list" ] || return 0
-  _problems="$(python3 - "$_root" "$_patched_list" "$_head_ref" <<'EOF'
-import concurrent.futures
-import os
-import subprocess
-import sys
-
-root, patched_list, head_ref = sys.argv[1:4]
-with open(patched_list, encoding="utf-8") as f:
-    raw_repos = [line.strip() for line in f if line.strip()]
-
-def check_one(raw):
-    repo = raw if raw.startswith("/") else os.path.join(root, raw)
-    if not os.path.exists(os.path.join(repo, ".git")):
-        return ""
-    r = subprocess.run(["git", "-C", repo, "rev-parse", "-q", "--verify", head_ref],
-                       capture_output=True, text=True)
-    if r.returncode != 0:
-        return ""
-    ours = r.stdout.strip()
-    r_head = subprocess.run(["git", "-C", repo, "rev-parse", "HEAD"],
-                            capture_output=True, text=True)
-    if r_head.returncode != 0:
-        sys.exit(1)
-    head = r_head.stdout.strip()
-    r_st = subprocess.run(["git", "-C", repo, "--no-optional-locks", "status",
-                           "--porcelain", "--untracked-files=no"],
-                          capture_output=True, text=True)
-    if r_st.stdout.strip():
-        return f"  {repo} (uncommitted edits)\n"
-    if head != ours:
-        r_anc = subprocess.run(["git", "-C", repo, "merge-base", "--is-ancestor", ours, head])
-        if r_anc.returncode == 0:
-            return f"  {repo} (own commits)\n"
-    return ""
-
-with concurrent.futures.ThreadPoolExecutor(max_workers=16) as pool:
-    results = list(pool.map(check_one, raw_repos))
-sys.stdout.write("".join(results))
-EOF
-)" || exit 1
+  _problems="$(python3 "$_scripts/check-patched-repos.py" "$_root" "$_patched_list" "$_head_ref")" || exit 1
 
   if [ -n "$_problems" ] && [ "$DISCARD_CHANGES" != "1" ]; then
     _die "These repositories have changes which aren't in patches/:\n${_problems}Save them with ${_save_command:-./make-patch.sh}, or set DISCARD_CHANGES=1 to lose them."
@@ -577,32 +440,7 @@ _sync_patches() {
   local -A _want_hash=() _skip_repo=() _refreshed_repo=()
   _count=0
 
-  _plan="$(python3 - <(_selected_patches) "$_patch_dir" <<'EOF'
-import hashlib
-import sys
-
-patches_file, patch_dir = sys.argv[1], sys.argv[2] + "/"
-by_repo = {}
-order = []
-with open(patches_file, encoding="utf-8") as pf:
-    for line in pf:
-        line = line.rstrip("\n")
-        if not line:
-            continue
-        patch, repo = line.split("|", 1)
-        if repo not in by_repo:
-            by_repo[repo] = hashlib.sha256()
-            order.append(repo)
-        rel = patch[len(patch_dir):] if patch.startswith(patch_dir) else patch
-        h = by_repo[repo]
-        h.update(f"{rel}\0".encode())
-        with open(patch, "rb") as f:
-            while chunk := f.read(262144):
-                h.update(chunk)
-for repo in order:
-    print(f"{repo}|{by_repo[repo].hexdigest()}")
-EOF
-)" || return 1
+  _plan="$(python3 "$_scripts/sync-patches-plan.py" <(_selected_patches) "$_patch_dir")" || return 1
 
   while IFS='|' read -r _repo _hash; do
     [ -n "$_repo" ] || continue
@@ -753,72 +591,13 @@ _kernel_id() {
     _top="$_rom"
     _list="$(grep "^$(dirname "$KERNEL_COMMON")/" "$_top/.repo/project.list")" || return 1
   fi
-  python3 - <(printf '%s\n' "$_list") "$_top" "$_device_file" "$_kernel_tree/user.bazelrc" <<'EOF'
-import concurrent.futures
-import hashlib
-import os
-import subprocess
-import sys
-
-list_file, top, device_file, bazelrc = sys.argv[1:5]
-with open(list_file, encoding="utf-8") as lf:
-    paths = [line.rstrip("\n") for line in lf if line.strip()]
-h = hashlib.sha256()
-for cfg in (device_file, bazelrc):
-    if os.path.isfile(cfg):
-        with open(cfg, "rb") as f:
-            h.update(f.read())
-
-def inspect_repo(rel):
-    repo = os.path.join(top, rel)
-    r_head = subprocess.run(["git", "-C", repo, "--no-optional-locks", "rev-parse", "HEAD"],
-                            capture_output=True)
-    head = r_head.stdout.strip()
-    out = bytearray(rel.encode() + b" " + head + b"\n")
-    r_st = subprocess.run(["git", "-C", repo, "--no-optional-locks", "status", "--porcelain"],
-                          capture_output=True)
-    if r_st.stdout:
-        out.extend(r_st.stdout)
-        r_diff = subprocess.run(["git", "-C", repo, "--no-optional-locks", "diff", "HEAD"],
-                                capture_output=True)
-        out.extend(r_diff.stdout)
-    return bytes(out)
-
-with concurrent.futures.ThreadPoolExecutor(max_workers=16) as pool:
-    for chunk in pool.map(inspect_repo, paths):
-        h.update(chunk)
-print(f"{h.hexdigest()}  -")
-EOF
+  python3 "$_scripts/kernel-id.py" <(printf '%s\n' "$_list") "$_top" "$_device_file" "$_kernel_tree/user.bazelrc"
 }
 
 # Footprint of KERNEL_OUTPUT_REPO for the cached kernel in $1, so already-restored trees skip tar extraction
 _kernel_repo_state() {
   local _repo="$1" _saved="$2"
-  python3 - "$_repo" "$_saved/deleted" "$_saved/files" <<'EOF'
-import hashlib
-import os
-import sys
-
-repo, deleted_path, files_path = sys.argv[1:4]
-for p in (deleted_path, files_path):
-    if not os.path.isfile(p):
-        sys.exit(1)
-h = hashlib.sha256()
-with open(deleted_path, "rb") as f:
-    for rel in f.read().split(b"\0"):
-        if rel and os.path.lexists(os.path.join(repo.encode(), rel)):
-            sys.exit(1)
-with open(files_path, "rb") as f:
-    for rel in f.read().split(b"\0"):
-        if not rel:
-            continue
-        try:
-            st = os.lstat(os.path.join(repo.encode(), rel))
-        except OSError:
-            sys.exit(1)
-        h.update(rel + f":{st.st_size}:{st.st_mtime_ns}\n".encode())
-print(h.hexdigest())
-EOF
+  python3 "$_scripts/kernel-repo-state.py" "$_repo" "$_saved/deleted" "$_saved/files"
 }
 
 # Builds the kernel with the command $1, which puts it into KERNEL_OUTPUT_REPO. If nothing changed since the last
