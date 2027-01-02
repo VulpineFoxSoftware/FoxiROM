@@ -1,0 +1,75 @@
+From 2ca0b9ce92f65e6ede392bf760d338037823d5d7 Mon Sep 17 00:00:00 2001
+From: Daniel Micay <daniel.micay@grapheneos.org>
+Date: Tue, 1 Dec 2026 09:52:58 -0500
+Subject: [PATCH] Seal the libc stack guard during dynamic startup
+
+The linker protects its own stack guard. Make libc's copy read-only
+after copying the value from TLS. Protect the full allocation, as
+android_reset_stack_guards() already does.
+
+Check the mapping in the existing stack protector test.
+---
+ libc/bionic/libc_init_dynamic.cpp |  5 +++++
+ tests/stack_protector_test.cpp    | 11 +++++++++++
+ 2 files changed, 16 insertions(+)
+
+diff --git a/libc/bionic/libc_init_dynamic.cpp b/libc/bionic/libc_init_dynamic.cpp
+index 39b5f49a18a..91023d1ef1d 100644
+--- a/libc/bionic/libc_init_dynamic.cpp
++++ b/libc/bionic/libc_init_dynamic.cpp
+@@ -43,6 +43,7 @@
+ #include <stddef.h>
+ #include <stdint.h>
+ #include <stdlib.h>
++#include <sys/mman.h>
+ #include "bionic/pthread_internal.h"
+ #include "libc_init_common.h"
+ 
+@@ -50,6 +51,7 @@
+ #include "private/bionic_elf_tls.h"
+ #include "private/bionic_globals.h"
+ #include "platform/bionic/macros.h"
++#include "platform/bionic/page.h"
+ #include "private/bionic_ssp.h"
+ #include "private/bionic_tls.h"
+ #include "private/KernelArgumentBlock.h"
+@@ -202,6 +204,9 @@ __attribute__((constructor(1))) static void __libc_preinit() {
+   // The linker has initialized its copy of the global stack_chk_guard, and filled in the main
+   // thread's TLS slot with that value. Initialize the local global stack guard with its value.
+   __stack_chk_guard = reinterpret_cast<uintptr_t>(__get_tls()[TLS_SLOT_STACK_GUARD]);
++  if (mprotect(&__stack_chk_guard, max_android_page_size(), PROT_READ) == -1) {
++    async_safe_fatal("mprotect __stack_chk_guard: %m");
++  }
+ 
+   __libc_preinit_impl();
+ }
+diff --git a/tests/stack_protector_test.cpp b/tests/stack_protector_test.cpp
+index 5817a278fce..c7d29f6e0e8 100644
+--- a/tests/stack_protector_test.cpp
++++ b/tests/stack_protector_test.cpp
+@@ -30,6 +30,7 @@
+ 
+ #include "platform/bionic/mte.h"
+ #include "private/bionic_tls.h"
++#include "utils.h"
+ 
+ extern "C" pid_t gettid(); // glibc defines this but doesn't declare it anywhere.
+ 
+@@ -96,6 +97,16 @@ TEST(stack_protector, global_guard) {
+   // Bionic always has a global, even if it's using TLS.
+   ASSERT_NE(0, gettid());
+   ASSERT_NE(0U, __stack_chk_guard);
++  std::vector<map_record> maps;
++  ASSERT_TRUE(Maps::parse_maps(&maps));
++  uintptr_t addr = reinterpret_cast<uintptr_t>(untag_address(&__stack_chk_guard));
++  for (const auto& map : maps) {
++    if (map.addr_start <= addr && addr < map.addr_end) {
++      EXPECT_EQ(PROT_READ, map.perms);
++      return;
++    }
++  }
++  FAIL() << "missing global stack guard mapping";
+ #else
+   GTEST_SKIP() << "glibc doesn't have a global __stack_chk_guard";
+ #endif
+
