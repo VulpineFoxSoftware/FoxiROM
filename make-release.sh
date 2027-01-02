@@ -41,6 +41,8 @@ _version="ro.foxirom.version=$PROJECT_VERSION-$(date -u +%Y%m%d)-$_current_patch
 # To check a patch which changes a public API: SKIP_ABI_CHECKS=false DISABLE_STUB_VALIDATION=false ./make-release.sh
 export SKIP_ABI_CHECKS="${SKIP_ABI_CHECKS:-true}"
 export DISABLE_STUB_VALIDATION="${DISABLE_STUB_VALIDATION:-true}"
+# Skip generating unreachable Rust clippy Ninja rules (~430 MB of build graph).
+export SOONG_DISABLE_CLIPPY="${SOONG_DISABLE_CLIPPY:-true}"
 # Faster linking when only a part of a library changed, up to 10 GB in lineage/out/soong/thinlto-cache
 export USE_THINLTO_CACHE="${USE_THINLTO_CACHE:-true}"
 # Cache Soong module analysis for faster rebuilds. Uses more RAM: SOONG_INCREMENTAL_ANALYSIS=false ./make-release.sh

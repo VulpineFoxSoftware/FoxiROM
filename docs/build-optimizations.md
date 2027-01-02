@@ -49,6 +49,8 @@ Technical reference for the startup, incremental build, and compilation speed op
    - Caches `soong_ui.bash --dumpvars-mode` output keyed on `DEVICE|BUILD_VARIANT|aosp_target_release|_current_patchset|_sync_stamp|envsetup_stat` (verifying `out/soong/release-config/release_config-lineage_$DEVICE.vars` exists), and includes `TARGET_KERNEL_VERSION` and `TARGET_KERNEL_SOURCE` in `cached_vars` so `_check_used_kernel` needs no extra `soong_ui` invocation.
 3. **Incremental Release Artifact Copy (`_copy_if_changed`)**:
    - Compares `stat -c '%s:%.9Y'` before `cp -p --reflink=auto` and skips recomputing `SHA256SUMS` when no `.zip`/`.img` artifact changed and `SHA256SUMS` is already populated (163s -> 0.02s).
+4. **Skip Unreachable Rust Clippy Rules (`SOONG_DISABLE_CLIPPY`)**:
+   - Exports `SOONG_DISABLE_CLIPPY="${SOONG_DISABLE_CLIPPY:-true}"`, omitting ~430 MB of unreachable `clippy` rules from Soong's `.ninja` shards.
 
 ---
 
@@ -57,10 +59,12 @@ Technical reference for the startup, incremental build, and compilation speed op
 ### Blueprint & Make
 
 - `blueprint/0001-Limit-the-memory-use-of-soong_build.patch`: Caps `soong_build` peak Go heap usage so analysis and `.ninja` generation stay within RAM without heavy swap thrashing.
+- `blueprint/0002-Shrink-generated-ninja-manifests.patch`: Enables compact `.ninja` emission on main Soong manifests (`!bootstrap.ninja`, unless `SOONG_NINJA_VERBOSE=true`), omitting comments, blank lines, `tags=` bindings, empty non-reserved rule-arg scoped bindings, and 80-column `$\n` line continuations while compacting variable/scoped assignment whitespace.
 - `make/0001-Only-expand-the-exported-flags-which-are-used.patch`: Avoids expanding unused exported Make flags during Kati evaluation.
 - `make/0002-Use-the-same-Java-flags-as-Soong.patch`: Aligns Make's JVM flags with Soong's tuned flags.
+- `make/0003-Prune-unreachable-Kati-ninja-targets.patch`: Defines `_foxirom_kati_roots` in `core/main.mk` (rooting standard ROM/image/OTA/emulator targets plus `SOONG_HOST_INSTALL_TARGETS` and Make host targets) and omits `clean-*`, `MODULES-IN-*`, and `.KATI_TAGS` under `FOXIROM_SLIM_KATI=true`, shrinking `out/build-<product>.ninja` from ~1.08 GiB to ~69 MiB (-94%).
 
-### Soong Compilation & Incremental Patches (`0001`, `0007`–`0018`)
+### Soong Compilation & Incremental Patches (`0001`, `0007`–`0019`)
 
 - `soong/0001-Don-t-build-the-ART-test-APEX.patch`: Skips building unneeded ART test APEX targets.
 - `soong/0007-Use-only-the-fast-compiler-of-Java-for-short-steps.patch`: Uses `-XX:TieredStopAtLevel=1` (C1 only) for short-lived Java build tools (`javac`, metalava, signapk, etc.).
@@ -75,6 +79,7 @@ Technical reference for the startup, incremental build, and compilation speed op
 - `soong/0016-Speed-up-bootstrap-blueprint.patch`: Speeds up Blueprint/Soong bootstrap checks prior to `soong_build`.
 - `soong/0017-Speed-up-Finder-and-Siso-startup.patch`: Inode-sorted `Finder`, built-in `soong_ui` Watchman `SISO_FSMONITOR`, interactive Siso fast-paths, and verified `user.siso.sha256` `.ninja` xattrs (detailed below).
 - `soong/0018-Skip-crunching-on-aapt2.patch`: Splits `.9.png` paths from regular resources in `java/aapt2.go` and passes `--no-crunch` on all non-9-patch `aapt2 compile` shards, avoiding redundant PNG recompression during resource compilation.
+- `soong/0019-Shrink-Soong-and-Kati-ninja-manifests.patch`: Inlines Ninja-escaped `moduleDesc`/`moduleDescSuffix` into `params.Description` (~336k fewer top-level Ninja variables), exports `SOONG_HOST_INSTALL_TARGETS` in `installs-<product>.mk`, omits `--gen_all_targets` in `ckati` (`FOXIROM_SLIM_KATI=true`) on standard ROM goals with automatic `-all` fallback for custom CLI targets, and configures Siso's `GOGC=30` / `GOMEMLIMIT=14GiB` defaults in `ui/build/ninja.go` so Siso's ~9.5 GiB live heap does not double into swap.
 
 ---
 
@@ -98,4 +103,4 @@ Modified/added files in `lineage/build/soong`: `cmd/soong_ui/main.go`, `finder/f
    - **Result**: Siso `SetState` dropped from **211s** to **1.05s** (`watchman since`: 1.9ms, `update from disk`: ~0ms, `hashfs becomes ready`: 3.4µs; the 1.05s is pure in-memory `storeDirs`/`storeNonDirs`).
 4. **Interactive Fast-Paths & `.ninja` SHA-256 Xattrs (`ui/build/ninja.go`)**:
    - Passes `--batch=false` (unless overridden in `ninjaArgs`/`NINJA_ARGS`/`NINJA_EXTRA_ARGS`) because `soong_ui` connects Siso stdout to `.ninja_fifo` (`is_terminal=false`), which would otherwise default Siso to batch mode and disable `fast_nop`, `fast_local`, `fast_last_failure`, and `fast_exit`.
-   - Passes `--fs_digest_xattr=user.siso.sha256` on Linux and maintains verified 64-char hex SHA-256 digests in `user.siso.sha256` paired with `<mtime_ns>:<size>` in `user.siso.sha256.meta` across `out/soong/build.<product>.ninja` + shards, Kati `.ninja` files, and `out/combined-<product>.ninja` (~7.83 GB across 14 files), eliminating Siso's ~36.5s `lazyCompute` re-read.
+   - Passes `--fs_digest_xattr=user.siso.sha256` on Linux and maintains verified 64-char hex SHA-256 digests in `user.siso.sha256` paired with `<mtime_ns>:<size>` in `user.siso.sha256.meta` across `out/soong/build.<product>.ninja` + shards, Kati `.ninja` files, and `out/combined-<product>.ninja` (~5.30 GiB across 14 files), eliminating Siso's ~36.5s `lazyCompute` re-read.

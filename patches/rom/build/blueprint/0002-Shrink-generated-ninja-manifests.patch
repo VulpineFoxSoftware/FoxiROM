@@ -1,0 +1,513 @@
+diff --git a/bootstrap/command.go b/bootstrap/command.go
+index 79699c8..1622e17 100644
+--- a/bootstrap/command.go
++++ b/bootstrap/command.go
+@@ -146,6 +146,10 @@ func RunBlueprint(args Args, stopBefore StopBefore, ctx *blueprint.Context, conf
+ 		return ninjaDeps, nil
+ 	}
+ 
++	if !strings.Contains(args.OutFile, "bootstrap.ninja") && !args.EmptyNinjaFile && os.Getenv("SOONG_NINJA_VERBOSE") != "true" {
++		ctx.SetCompactNinja(true)
++	}
++
+ 	if ctx.BeforePrepareBuildActionsHook != nil {
+ 		if err := ctx.BeforePrepareBuildActionsHook(); err != nil {
+ 			return nil, colorizeErrs([]error{err})
+diff --git a/context.go b/context.go
+index 790c2d2..5678030 100644
+--- a/context.go
++++ b/context.go
+@@ -238,6 +238,7 @@ type Context struct {
+ 	buildActionsToCacheLock sync.Mutex
+ 	orderOnlyStringsCache   OrderOnlyStringsCache
+ 	orderOnlyStrings        syncmap.SyncMap[uniquelist.UniqueList[string], *orderOnlyStringsInfo]
++	compactNinja            bool
+ 	incrementalDebugFile    string
+ 	EncContext              gobtools.EncContext
+ 	providerValueHashes     []proptools.Hash
+@@ -1122,6 +1123,14 @@ func (c *Context) SetSplitAllVariants(s bool) {
+ 	c.splitAllVariants = s
+ }
+ 
++func (c *Context) GetCompactNinja() bool {
++	return c.compactNinja
++}
++
++func (c *Context) SetCompactNinja(compact bool) {
++	c.compactNinja = compact
++}
++
+ func (c *Context) CacheAllBuildActions(soongOutDir string) (err error) {
+ 	if err := cacheEncData(c, soongOutDir, OrderOnlyStringsCacheFile, &c.orderOnlyStringsCache); err != nil {
+ 		return err
+@@ -5263,10 +5272,12 @@ func (c *Context) WriteBuildFile(w StringWriterWriter, shardNinja bool, ninjaFil
+ 			return
+ 		}
+ 
+-		nw := newNinjaWriter(w)
++		nw := newNinjaWriterWithCompact(w, c.compactNinja)
+ 
+-		if err = c.writeBuildFileHeader(nw); err != nil {
+-			return
++		if !c.compactNinja {
++			if err = c.writeBuildFileHeader(nw); err != nil {
++				return
++			}
+ 		}
+ 
+ 		if err = c.writeNinjaRequiredVersion(nw); err != nil {
+@@ -5622,7 +5633,7 @@ func (c *Context) writeAllModuleActions(nw *ninjaWriter, shardNinja bool, ninjaF
+ 						errorCh <- err
+ 					}
+ 				}()
+-				writer := newNinjaWriter(buf)
++				writer := newNinjaWriterWithCompact(buf, c.compactNinja)
+ 				err = c.writeIncrementalModules(batchModules, writer)
+ 				if err != nil {
+ 					errorCh <- err
+@@ -5740,7 +5751,7 @@ func (c *Context) writeIncrementalModules(modules []*moduleInfo, baseWriter *nin
+ 			headerBuf.Reset()
+ 			defer headerBufPool.Put(headerBuf)
+ 
+-			mWriter := newNinjaWriter(inMemoryWriter)
++			mWriter := newNinjaWriterWithCompact(inMemoryWriter, c.compactNinja)
+ 			err = c.writeOneModuleAction(m, mWriter, headerBuf)
+ 			if err == nil {
+ 				// Make a copy of the bytes, as the buffer will be reused.
+@@ -5790,35 +5801,37 @@ func (c *Context) writeOneModuleAction(module *moduleInfo, nw *ninjaWriter, buf
+ 	if len(module.actionDefs.variables)+len(module.actionDefs.rules)+len(module.actionDefs.buildDefs) == 0 {
+ 		return nil
+ 	}
+-	buf.Reset()
++	if !nw.compact {
++		buf.Reset()
+ 
+-	// In order to make the bootstrap build manifest independent of the
+-	// build dir we need to output the Blueprints file locations in the
+-	// comments as paths relative to the source directory.
+-	relPos := module.pos
+-	relPos.Filename = module.relBlueprintsFile
++		// In order to make the bootstrap build manifest independent of the
++		// build dir we need to output the Blueprints file locations in the
++		// comments as paths relative to the source directory.
++		relPos := module.pos
++		relPos.Filename = module.relBlueprintsFile
+ 
+-	// Get the name and location of the factory function for the module.
+-	factoryFunc := runtime.FuncForPC(reflect.ValueOf(module.factory).Pointer())
+-	factoryName := factoryFunc.Name()
++		// Get the name and location of the factory function for the module.
++		factoryFunc := runtime.FuncForPC(reflect.ValueOf(module.factory).Pointer())
++		factoryName := factoryFunc.Name()
+ 
+-	infoMap := map[string]interface{}{
+-		"name":      module.Name(),
+-		"typeName":  module.typeName,
+-		"goFactory": factoryName,
+-		"pos":       relPos,
+-		"variant":   module.variant.name,
+-	}
+-	if err := moduleHeaderTemplate.Execute(buf, infoMap); err != nil {
+-		return err
+-	}
++		infoMap := map[string]interface{}{
++			"name":      module.Name(),
++			"typeName":  module.typeName,
++			"goFactory": factoryName,
++			"pos":       relPos,
++			"variant":   module.variant.name,
++		}
++		if err := moduleHeaderTemplate.Execute(buf, infoMap); err != nil {
++			return err
++		}
+ 
+-	if err := nw.Comment(buf.String()); err != nil {
+-		return err
+-	}
++		if err := nw.Comment(buf.String()); err != nil {
++			return err
++		}
+ 
+-	if err := nw.BlankLine(); err != nil {
+-		return err
++		if err := nw.BlankLine(); err != nil {
++			return err
++		}
+ 	}
+ 
+ 	if err := c.writeLocalBuildActions(nw, &module.actionDefs); err != nil {
+@@ -5854,30 +5867,32 @@ func (c *Context) writeAllSingletonActions(nw *ninjaWriter) error {
+ 			}
+ 
+ 			inMemoryWriter.Reset()
+-			sWriter := newNinjaWriter(inMemoryWriter)
+-			// Get the name of the factory function for the module.
+-			factory := info.factory
+-			factoryFunc := runtime.FuncForPC(reflect.ValueOf(factory).Pointer())
+-			factoryName := factoryFunc.Name()
+-
+-			buf.Reset()
+-			infoMap := map[string]interface{}{
+-				"name":      info.name,
+-				"goFactory": factoryName,
+-			}
+-			err = singletonHeaderTemplate.Execute(buf, infoMap)
+-			if err != nil {
+-				return err
+-			}
++			sWriter := newNinjaWriterWithCompact(inMemoryWriter, c.compactNinja)
++			if !c.compactNinja {
++				// Get the name of the factory function for the module.
++				factory := info.factory
++				factoryFunc := runtime.FuncForPC(reflect.ValueOf(factory).Pointer())
++				factoryName := factoryFunc.Name()
++
++				buf.Reset()
++				infoMap := map[string]interface{}{
++					"name":      info.name,
++					"goFactory": factoryName,
++				}
++				err = singletonHeaderTemplate.Execute(buf, infoMap)
++				if err != nil {
++					return err
++				}
+ 
+-			err = sWriter.Comment(buf.String())
+-			if err != nil {
+-				return err
+-			}
++				err = sWriter.Comment(buf.String())
++				if err != nil {
++					return err
++				}
+ 
+-			err = sWriter.BlankLine()
+-			if err != nil {
+-				return err
++				err = sWriter.BlankLine()
++				if err != nil {
++					return err
++				}
+ 			}
+ 
+ 			err = c.writeLocalBuildActions(sWriter, &info.actionDefs)
+diff --git a/module_ctx.go b/module_ctx.go
+index 1b9eb50..c3f77ba 100644
+--- a/module_ctx.go
++++ b/module_ctx.go
+@@ -917,7 +917,11 @@ func (m *moduleContext) Build(pctx PackageContext, params BuildParams) {
+ 		*m.module.buildParams = append(*m.module.buildParams, params)
+ 	}
+ 
+-	def, err := parseBuildParams(m.scope, &params, m.ModuleTags())
++	var tags map[string]string
++	if !m.context.compactNinja {
++		tags = m.ModuleTags()
++	}
++	def, err := parseBuildParams(m.scope, &params, tags)
+ 	if err != nil {
+ 		panic(err)
+ 	}
+diff --git a/ninja_defs.go b/ninja_defs.go
+index 6baced5..21dc61e 100644
+--- a/ninja_defs.go
++++ b/ninja_defs.go
+@@ -579,6 +579,9 @@ func (b *buildDef) WriteTo(nw *ninjaWriter, nameTracker *nameTracker) error {
+ 	sort.Slice(args, func(i, j int) bool { return args[i].name < args[j].name })
+ 
+ 	for _, pair := range args {
++		if nw.compact && pair.value == "" && !isReservedNinjaVar(pair.name) {
++			continue
++		}
+ 		err = nw.ScopedAssign(pair.name, pair.value)
+ 		if err != nil {
+ 			return err
+@@ -595,6 +598,17 @@ func (b *buildDef) WriteTo(nw *ninjaWriter, nameTracker *nameTracker) error {
+ 	return nw.BlankLine()
+ }
+ 
++func isReservedNinjaVar(name string) bool {
++	switch name {
++	case "builddir", "ninja_required_version", "command", "depfile", "deps",
++		"description", "dyndep", "generator", "in", "in_newline", "msvc_deps_prefix",
++		"out", "phony_output", "pool", "restat", "rspfile", "rspfile_content", "tags":
++		return true
++	default:
++		return false
++	}
++}
++
+ func writeVariables(nw *ninjaWriter, variables map[string]*ninjaString, nameTracker *nameTracker) error {
+ 	var keys []string
+ 	for k := range variables {
+diff --git a/ninja_writer.go b/ninja_writer.go
+index 07acdce..5e2a6e5 100644
+--- a/ninja_writer.go
++++ b/ninja_writer.go
+@@ -34,7 +34,8 @@ type StringWriterWriter interface {
+ }
+ 
+ type ninjaWriter struct {
+-	writer StringWriterWriter
++	writer  StringWriterWriter
++	compact bool
+ 
+ 	justDidBlankLine bool // true if the last operation was a BlankLine
+ }
+@@ -45,7 +46,17 @@ func newNinjaWriter(writer StringWriterWriter) *ninjaWriter {
+ 	}
+ }
+ 
++func newNinjaWriterWithCompact(writer StringWriterWriter, compact bool) *ninjaWriter {
++	return &ninjaWriter{
++		writer:  writer,
++		compact: compact,
++	}
++}
++
+ func (n *ninjaWriter) Comment(comment string) error {
++	if n.compact {
++		return nil
++	}
+ 	n.justDidBlankLine = false
+ 
+ 	const lineHeaderLen = len("# ")
+@@ -121,6 +132,75 @@ func (n *ninjaWriter) Build(comment string, rule string, outputs, implicitOuts,
+ 
+ 	n.justDidBlankLine = false
+ 
++	if n.compact {
++		ew := errStringWriter{w: n.writer}
++		ew.WriteString("build")
++		for _, output := range outputStrings {
++			ew.WriteString(" ")
++			outputEscaper.WriteString(&ew, output)
++		}
++		for _, output := range outputs {
++			ew.WriteString(" ")
++			output.ValueWithEscaper(&ew, nameTracker, outputEscaper)
++		}
++		if len(implicitOuts) > 0 || len(implicitOutStrings) > 0 {
++			ew.WriteString(" |")
++			for _, out := range implicitOutStrings {
++				ew.WriteString(" ")
++				outputEscaper.WriteString(&ew, out)
++			}
++			for _, out := range implicitOuts {
++				ew.WriteString(" ")
++				out.ValueWithEscaper(&ew, nameTracker, outputEscaper)
++			}
++		}
++		ew.WriteString(": ")
++		ew.WriteString(rule)
++		for _, dep := range explicitDepStrings {
++			ew.WriteString(" ")
++			inputEscaper.WriteString(&ew, dep)
++		}
++		for _, dep := range explicitDeps {
++			ew.WriteString(" ")
++			dep.ValueWithEscaper(&ew, nameTracker, inputEscaper)
++		}
++		if len(implicitDeps) > 0 || len(implicitDepStrings) > 0 {
++			ew.WriteString(" |")
++			for _, dep := range implicitDepStrings {
++				ew.WriteString(" ")
++				inputEscaper.WriteString(&ew, dep)
++			}
++			for _, dep := range implicitDeps {
++				ew.WriteString(" ")
++				dep.ValueWithEscaper(&ew, nameTracker, inputEscaper)
++			}
++		}
++		if len(orderOnlyDeps) > 0 || len(orderOnlyDepStrings) > 0 {
++			ew.WriteString(" ||")
++			for _, dep := range orderOnlyDepStrings {
++				ew.WriteString(" ")
++				inputEscaper.WriteString(&ew, dep)
++			}
++			for _, dep := range orderOnlyDeps {
++				ew.WriteString(" ")
++				dep.ValueWithEscaper(&ew, nameTracker, inputEscaper)
++			}
++		}
++		if len(validations) > 0 || len(validationStrings) > 0 {
++			ew.WriteString(" |@")
++			for _, dep := range validationStrings {
++				ew.WriteString(" ")
++				inputEscaper.WriteString(&ew, dep)
++			}
++			for _, dep := range validations {
++				ew.WriteString(" ")
++				dep.ValueWithEscaper(&ew, nameTracker, inputEscaper)
++			}
++		}
++		ew.WriteString("\n")
++		return ew.err
++	}
++
+ 	const lineWrapLen = len(" $")
+ 	const maxLineLen = lineWidth - lineWrapLen
+ 
+@@ -217,11 +297,15 @@ func (n *ninjaWriter) Build(comment string, rule string, outputs, implicitOuts,
+ 
+ func (n *ninjaWriter) Assign(name, value string) error {
+ 	n.justDidBlankLine = false
++	sep := " = "
++	if n.compact {
++		sep = "="
++	}
+ 	_, err := n.writer.WriteString(name)
+ 	if err != nil {
+ 		return err
+ 	}
+-	_, err = n.writer.WriteString(" = ")
++	_, err = n.writer.WriteString(sep)
+ 	if err != nil {
+ 		return err
+ 	}
+@@ -238,7 +322,13 @@ func (n *ninjaWriter) Assign(name, value string) error {
+ 
+ func (n *ninjaWriter) ScopedAssign(name, value string) error {
+ 	n.justDidBlankLine = false
+-	_, err := n.writer.WriteString(indentString[:indentWidth])
++	indent := indentString[:indentWidth]
++	sep := " = "
++	if n.compact {
++		indent = " "
++		sep = "="
++	}
++	_, err := n.writer.WriteString(indent)
+ 	if err != nil {
+ 		return err
+ 	}
+@@ -246,7 +336,7 @@ func (n *ninjaWriter) ScopedAssign(name, value string) error {
+ 	if err != nil {
+ 		return err
+ 	}
+-	_, err = n.writer.WriteString(" = ")
++	_, err = n.writer.WriteString(sep)
+ 	if err != nil {
+ 		return err
+ 	}
+@@ -264,6 +354,21 @@ func (n *ninjaWriter) ScopedAssign(name, value string) error {
+ func (n *ninjaWriter) Default(nameTracker *nameTracker, targets []*ninjaString, targetStrings []string) error {
+ 	n.justDidBlankLine = false
+ 
++	if n.compact {
++		ew := errStringWriter{w: n.writer}
++		ew.WriteString("default")
++		for _, target := range targetStrings {
++			ew.WriteString(" ")
++			outputEscaper.WriteString(&ew, target)
++		}
++		for _, target := range targets {
++			ew.WriteString(" ")
++			target.ValueWithEscaper(&ew, nameTracker, outputEscaper)
++		}
++		ew.WriteString("\n")
++		return ew.err
++	}
++
+ 	const lineWrapLen = len(" $")
+ 	const maxLineLen = lineWidth - lineWrapLen
+ 
+@@ -292,6 +397,9 @@ func (n *ninjaWriter) Subninja(file string) error {
+ }
+ 
+ func (n *ninjaWriter) BlankLine() (err error) {
++	if n.compact {
++		return nil
++	}
+ 	// We don't output multiple blank lines in a row.
+ 	if !n.justDidBlankLine {
+ 		n.justDidBlankLine = true
+@@ -300,6 +408,24 @@ func (n *ninjaWriter) BlankLine() (err error) {
+ 	return err
+ }
+ 
++type errStringWriter struct {
++	w   io.StringWriter
++	err error
++}
++
++func (e *errStringWriter) WriteString(s string) (int, error) {
++	if e.err != nil {
++		return len(s), nil
++	}
++	var n int
++	n, e.err = e.w.WriteString(s)
++	return n, nil
++}
++
++func (e *errStringWriter) Write(p []byte) (int, error) {
++	return e.WriteString(string(p))
++}
++
+ func (n *ninjaWriter) writeStatement(directive, name string) error {
+ 	_, err := n.writer.WriteString(directive + " ")
+ 	if err != nil {
+diff --git a/ninja_writer_test.go b/ninja_writer_test.go
+index f558617..31123df 100644
+--- a/ninja_writer_test.go
++++ b/ninja_writer_test.go
+@@ -143,6 +143,37 @@ func TestNinjaWriter(t *testing.T) {
+ 	}
+ }
+ 
++func TestCompactNinjaWriter(t *testing.T) {
++	buf := bytes.NewBuffer(nil)
++	w := newNinjaWriterWithCompact(buf, true)
++	ck(w.Comment("ignored comment"))
++	ck(w.Assign("g.var", "val"))
++	ck(w.BlankLine())
++	ck(w.Rule("r"))
++	ck(w.ScopedAssign("command", "echo $out"))
++	ck(w.BlankLine())
++	longOut := strings.Repeat("o", lineWidth*2)
++	longIn := strings.Repeat("i", lineWidth*2)
++	ck(w.Build("ignored build comment", "r",
++		testNinjaStrings(longOut), nil,
++		testNinjaStrings(longIn), nil, nil, nil,
++		[]string{"o1"}, []string{"io1"},
++		[]string{"e1"}, []string{"imp1"},
++		[]string{"oo1"}, []string{"val1"}, nil))
++	ck(w.ScopedAssign("arg", "x"))
++	ck(w.Default(nil, testNinjaStrings("t2"), []string{"t1"}))
++
++	expected := "g.var=val\n" +
++		"rule r\n" +
++		" command=echo $out\n" +
++		"build o1 " + longOut + " | io1: r e1 " + longIn + " | imp1 || oo1 |@ val1\n" +
++		" arg=x\n" +
++		"default t1 t2\n"
++	if buf.String() != expected {
++		t.Fatalf("unexpected compact ninja output:\nexpected:\n%q\ngot:\n%q", expected, buf.String())
++	}
++}
++
+ func testNinjaStrings(s ...string) []*ninjaString {
+ 	ret, _ := parseNinjaStrings(nil, s)
+ 	return ret
+diff --git a/singleton_ctx.go b/singleton_ctx.go
+index ca3bdc7..ad0819e 100644
+--- a/singleton_ctx.go
++++ b/singleton_ctx.go
+@@ -348,10 +348,14 @@ func (s *singletonContext) Rule(pctx PackageContext, name string,
+ func (s *singletonContext) Build(pctx PackageContext, params BuildParams) {
+ 	s.scope.ReparentTo(pctx)
+ 
+-	def, err := parseBuildParams(s.scope, &params, map[string]string{
+-		"module_name": s.singleton.name,
+-		"module_type": "singleton",
+-	})
++	var tags map[string]string
++	if !s.context.compactNinja {
++		tags = map[string]string{
++			"module_name": s.singleton.name,
++			"module_type": "singleton",
++		}
++	}
++	def, err := parseBuildParams(s.scope, &params, tags)
+ 	if err != nil {
+ 		panic(err)
+ 	}

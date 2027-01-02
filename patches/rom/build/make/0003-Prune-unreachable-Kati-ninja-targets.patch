@@ -1,0 +1,112 @@
+diff --git a/core/base_rules.mk b/core/base_rules.mk
+index f327872..3d8abf0 100644
+--- a/core/base_rules.mk
++++ b/core/base_rules.mk
+@@ -422,6 +422,7 @@ endif
+ ###########################################################
+ ## make clean- targets
+ ###########################################################
++ifneq ($(FOXIROM_SLIM_KATI),true)
+ cleantarget := clean-$(my_register_name)
+ .PHONY: $(cleantarget)
+ $(cleantarget) : PRIVATE_MODULE := $(my_register_name)
+@@ -432,6 +433,7 @@ $(cleantarget) : PRIVATE_CLEAN_FILES := \
+ $(cleantarget)::
+ 	@echo "Clean: $(PRIVATE_MODULE)"
+ 	$(hide) rm -rf $(PRIVATE_CLEAN_FILES)
++endif
+ 
+ ###########################################################
+ ## Common definitions for module.
+@@ -440,12 +442,16 @@ $(LOCAL_INTERMEDIATE_TARGETS) : PRIVATE_PATH:=$(LOCAL_PATH)
+ $(LOCAL_INTERMEDIATE_TARGETS) : PRIVATE_IS_HOST_MODULE := $(LOCAL_IS_HOST_MODULE)
+ $(LOCAL_INTERMEDIATE_TARGETS) : PRIVATE_HOST:= $(my_host)
+ $(LOCAL_INTERMEDIATE_TARGETS) : PRIVATE_PREFIX := $(my_prefix)
++ifeq ($(SOONG_NINJA_VERBOSE),true)
+ $(LOCAL_INTERMEDIATE_TARGETS) : .KATI_TAGS += ;module_name=$(LOCAL_MODULE)
++endif
+ ifeq ($(LOCAL_MODULE_CLASS),)
+ $(error "$(LOCAL_MODULE) in $(LOCAL_PATH) does not set $(LOCAL_MODULE_CLASS)")
+ else
++ifeq ($(SOONG_NINJA_VERBOSE),true)
+ $(LOCAL_INTERMEDIATE_TARGETS) : .KATI_TAGS += ;module_type=$(LOCAL_MODULE_CLASS)
+ endif
++endif
+ 
+ $(LOCAL_INTERMEDIATE_TARGETS) : PRIVATE_INTERMEDIATES_DIR:= $(intermediates)
+ $(LOCAL_INTERMEDIATE_TARGETS) : PRIVATE_2ND_ARCH_VAR_PREFIX := $(LOCAL_2ND_ARCH_VAR_PREFIX)
+@@ -470,6 +476,7 @@ endif
+ 
+ # Set up phony targets that covers all modules under the given paths.
+ # This allows us to build everything in given paths by running mmma/mma.
++ifneq ($(FOXIROM_SLIM_KATI),true)
+ define my_path_comp
+ parent := $(patsubst %/,%,$(dir $(1)))
+ parent_target := MODULES-IN-$$(subst /,-,$$(parent))
+@@ -499,6 +506,7 @@ endif
+ _local_path :=
+ _local_path_target :=
+ my_path_comp :=
++endif
+ 
+ ###########################################################
+ ## Module installation rule
+diff --git a/core/main.mk b/core/main.mk
+index 58ec25a..a483ab8 100644
+--- a/core/main.mk
++++ b/core/main.mk
+@@ -12,7 +12,8 @@ $(info [1/1] initializing Make module parser ...)
+ PWD := $(shell pwd)
+ 
+ # This is the default target.  It must be the first declared target.
+-.PHONY: droid
++.PHONY: _foxirom_kati_roots droid
++_foxirom_kati_roots: droid
+ DEFAULT_GOAL := droid
+ $(DEFAULT_GOAL): droid_targets
+ 
+@@ -1952,4 +1953,44 @@ $(PRODUCT_OUT)/always_dirty_file.txt:
+ 
+ $(call dist-write-file,$(KATI_PACKAGE_MK_DIR)/dist.mk)
+ 
++ifneq ($(dont_bother),true)
++_foxirom_make_host_targets := $(foreach m,$(_make_modules),$(filter $(HOST_OUT_ROOT)/%,$(ALL_MODULES.$(m).INSTALLED) $(ALL_MODULES.$(m).BUILT)))
++_foxirom_kati_roots: \
++    droid \
++    droidcore \
++    droidcore-unbundled \
++    files \
++    make-compliance-metadata \
++    $(SOONG_OUT_DIR)/compliance-metadata/$(TARGET_PRODUCT)/installed_files.stamp \
++    $(PRODUCT_OUT)/always_dirty_file.txt \
++    $(if $(INTERNAL_EMULATOR_PACKAGE_TARGET),emu_img_zip goog_emu_imgs) \
++    $(if $(INTERNAL_OTA_PACKAGE_TARGET),$(if $(LINEAGE_TARGET_PACKAGE),bacon) otapackage) \
++    $(if $(BUILT_TARGET_FILES_PACKAGE),target-files-package) \
++    $(if $(INTERNAL_UPDATE_PACKAGE_TARGET),updatepackage) \
++    systemimage \
++    vendorimage \
++    productimage \
++    systemextimage \
++    odmimage \
++    system_dlkmimage \
++    vendor_dlkmimage \
++    odm_dlkmimage \
++    systemotherimage \
++    superimage_empty \
++    bootimage \
++    initbootimage \
++    vendorbootimage \
++    vendorkernelbootimage \
++    vbmetaimage \
++    vbmetasystemimage \
++    vbmetavendorimage \
++    recoveryimage \
++    ramdisk \
++    vendorramdisk \
++    userdataimage \
++    cacheimage \
++    $(SOONG_HOST_INSTALL_TARGETS) \
++    $(_foxirom_make_host_targets)
++endif
++
+ $(info [$(include_makefiles_total)/$(include_makefiles_total)] writing make module actions ...)
