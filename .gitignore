@@ -47,6 +47,51 @@ local.properties
 # Require private helper
 /fixup-patches.sh
 
+# AI tools
+# https://github.com/fellowship-dev/agents-gitignore
+/.claude/
+/.codex/
+/.gemini/
+/.cursor/
+/.windsurf/
+/.cline/
+/.roo/
+/.amazonq/
+/.tabnine/
+/.junie/
+/.cody/
+/.augment/
+/.cognition/
+/.trae/
+/.zed/
+/.bolt/
+/.plandex/
+/.gpteng/
+/.openhands/
+/.goose/
+/.kilocode/
+/.kiro/
+/.codebuddy/
+/.commandcode/
+/.cortex/
+/.crush/
+/.factory/
+/.iflow/
+/.kode/
+/.mcpjam/
+/.vibe/
+/.mux/
+/.pi/
+/.qoder/
+/.qwen/
+/.zencoder/
+/.neovate/
+/.pochi/
+/.adal/
+/.specify/
+/.flowchad/
+/.agents/
+
 # Left over from patch tools and editors
 *.orig
 *.rej
