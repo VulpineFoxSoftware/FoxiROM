@@ -36,6 +36,7 @@ mkdir -p "$_build" "$_rom"
 : > "$_patch_log"
 rm -f "$_source_stamp"
 
+_info "Checking patched repos"
 _check_patched_repos
 
 _depth_args=()
