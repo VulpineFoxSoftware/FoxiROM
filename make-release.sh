@@ -19,20 +19,22 @@ _load_device
   _die "$DEVICE has no separate kernel build"
 
 # The tree must have exactly the patches which are in patches/ now
-if [ "$(cat "$_source_stamp" 2>/dev/null)" != "$(printf 'device=%s\npatchset=%s' "$DEVICE" "$(_patchset_id)")" ]; then
+_current_patchset="$(_patchset_id)"
+if [ "$(cat "$_source_stamp" 2>/dev/null)" != "$(printf 'device=%s\npatchset=%s' "$DEVICE" "$_current_patchset")" ]; then
   _die "The source doesn't match patches/ and $DEVICE — run ./make-source.sh."
 fi
 
 # Android's build system signs with the keys in vendor/lineage-priv/keys
 DEVICE="$DEVICE" KEYS_DIR="$KEYS_DIR" bash "$_script_dir/make-keys.sh" --check || exit 1
-mkdir -p "$_rom/vendor/lineage-priv" && ln -sfn "$KEYS_DIR" "$_rom/vendor/lineage-priv/keys" || exit 1
+[ "$(readlink "$_rom/vendor/lineage-priv/keys" 2>/dev/null)" = "$KEYS_DIR" ] ||
+  { mkdir -p "$_rom/vendor/lineage-priv" && ln -sfn "$KEYS_DIR" "$_rom/vendor/lineage-priv/keys"; } || exit 1
 
 # Read by vendor/lineage/config/version.mk
 export TARGET_UNOFFICIAL_BUILD_ID="$PROJECT_NAME-$PROJECT_VERSION"
 # Not an environment variable: each new value would start the whole build configuration again
 _version_prop="$_rom/vendor/foxirom/version/product.prop"
 mkdir -p "$(dirname "$_version_prop")" || exit 1
-_version="ro.foxirom.version=$PROJECT_VERSION-$(date -u +%Y%m%d)-$(_patchset_id)"
+_version="ro.foxirom.version=$PROJECT_VERSION-$(date -u +%Y%m%d)-$_current_patchset"
 [ "$(cat "$_version_prop" 2>/dev/null)" = "$_version" ] || echo "$_version" > "$_version_prop" || exit 1
 
 # Skip checks which only compare the ABI and API with Google's reference files, they don't change the ROM.
@@ -59,22 +61,53 @@ fi
 
 cd "$_rom" || exit 1
 export NINJA_HIGHMEM_NUM_JOBS="$HIGHMEM_JOBS"
-# breakfast configures an eng build first, then ours. The files are the same afterwards, but look new, and Kati
-# would start from zero. So give them their old date back.
-_release_config="$_rom/out/soong/release-config"
-rm -rf "$_build/release-config"
-[ ! -d "$_release_config" ] || cp -a "$_release_config" "$_build/release-config" || exit 1
 # Android's shell functions rely on unset variables
 set +uo pipefail
 # shellcheck disable=SC1091
 source build/envsetup.sh
-breakfast "$DEVICE" "$BUILD_VARIANT" || _die "breakfast failed!"
+# Configure lunch directly instead of calling breakfast: breakfast runs an extra eng dumpvars pass (clobbering
+# out/soong/release-config/*) plus roomservice.py, then discards its var cache before _check_used_kernel/build_kernel.
+# shellcheck disable=SC1091
+source vendor/lineage/vars/aosp_target_release
+export LINEAGE_BUILD="$DEVICE"
+export TARGET_PRODUCT="lineage_$DEVICE"
+export TARGET_RELEASE="$aosp_target_release"
+export TARGET_BUILD_VARIANT="$BUILD_VARIANT"
+export TARGET_BUILD_TYPE="release"
+export TARGET_BUILD_APPS=""
+
+_lunch_cache="$_build/lunch-$DEVICE-$BUILD_VARIANT.cache"
+_lunch_key="$DEVICE|$BUILD_VARIANT|$aosp_target_release|$_current_patchset|$(cat "$_sync_stamp" 2>/dev/null)|$(stat -c '%Y:%s' build/make/envsetup.sh vendor/lineage/build/envsetup.sh 2>/dev/null | tr '\n' ',')"
+if [ -f "$_lunch_cache" ] && [ -f "out/soong/release-config/release_config-lineage_$DEVICE.vars" ] &&
+   [ "$(head -n 1 "$_lunch_cache" 2>/dev/null)" = "# $_lunch_key" ]; then
+  # shellcheck disable=SC1090
+  source "$_lunch_cache" || _die "Failed to load cached lunch config!"
+  BUILD_VAR_CACHE_READY="true"
+else
+  _awk="prebuilts/build-tools/$(get_host_prebuilt_prefix)/bin/one-true-awk"
+  cached_vars=($(cat build/envsetup.sh vendor/lineage/build/envsetup.sh | tr '()' '  ' | "$_awk" '{for(i=1;i<=NF;i++) if($i~/_get_build_var_cached/) print $(i+1)}' | grep -vE "^(print|COMMON_LUNCH_CHOICES)$" | sort -u) TARGET_KERNEL_VERSION TARGET_KERNEL_SOURCE)
+  cached_abs_vars=($(cat build/envsetup.sh vendor/lineage/build/envsetup.sh | tr '()' '  ' | "$_awk" '{for(i=1;i<=NF;i++) if($i~/_get_abs_build_var_cached/) print $(i+1)}' | grep -vE "^(print|COMMON_LUNCH_CHOICES)$" | sort -u))
+  _lunch_script="$(build/soong/soong_ui.bash --dumpvars-mode \
+    --vars="${cached_vars[*]}" \
+    --abs-vars="${cached_abs_vars[*]}" \
+    --var-prefix=var_cache_ \
+    --abs-var-prefix=abs_var_cache_)" || _die "Product configuration failed for $TARGET_PRODUCT!"
+  eval "$_lunch_script" || _die "Failed to evaluate product configuration!"
+  BUILD_VAR_CACHE_READY="true"
+  {
+    printf '# %s\ncached_vars=(%s)\ncached_abs_vars=(%s)\n%s\n' \
+      "$_lunch_key" "${cached_vars[*]}" "${cached_abs_vars[*]}" "$_lunch_script"
+  } > "$_lunch_cache.tmp" && mv "$_lunch_cache.tmp" "$_lunch_cache"
+  unset _lunch_script _awk
+fi
+export TARGET_PRODUCT="$(_get_build_var_cached TARGET_PRODUCT)"
+export TARGET_BUILD_VARIANT="$(_get_build_var_cached TARGET_BUILD_VARIANT)"
+set_stuff_for_environment
+printconfig
+_lunch_store_leftovers "$TARGET_PRODUCT" "$TARGET_RELEASE" "$TARGET_BUILD_VARIANT"
+
 # The emulator doesn't tell, _device_kernel already built its kernel
 declare -F _device_kernel >/dev/null || _check_used_kernel
-for _file in "$_build"/release-config/*.vars; do
-  _new="$_release_config/$(basename "$_file")"
-  cmp -s "$_file" "$_new" && touch -r "$_file" "$_new"
-done
 
 if [ "$KERNEL_KIND" = "workspace" ]; then
   _info "Building kernel $KERNEL_SOURCE"
@@ -82,6 +115,7 @@ if [ "$KERNEL_KIND" = "workspace" ]; then
   export SKIP_KERNEL_SYNC=1
   _build_cached_kernel build_kernel || _die "Kernel build failed!"
 fi
+destroy_build_var_cache
 [ "$_kernel_only" = "1" ] && exit 0
 
 # Android recognises an update by the build date, which is only renewed when this number changes. Without it,
@@ -104,10 +138,20 @@ _name="$(basename "$_zip" .zip)"
 [[ "$_name" == lineage-* ]] || _name="$PROJECT_NAME-$LINEAGE_BRANCH-$(date +%Y%m%d)-$DEVICE"
 _dest="$_out_dir/$_name"
 mkdir -p "$_dest"
-cp "$_zip" "$_dest/" || exit 1
+_copy_if_changed() {
+  local _src="$1" _dst="$2/$(basename "$1")"
+  if [ ! -f "$_dst" ] || [ "$(stat -c '%s:%.9Y' "$_src")" != "$(stat -c '%s:%.9Y' "$_dst")" ]; then
+    cp -p --reflink=auto "$_src" "$_dst" || exit 1
+    _artifacts_changed=1
+  fi
+}
+_artifacts_changed=0
+_copy_if_changed "$_zip" "$_dest"
 for _image in $FLASH_IMAGES; do
-  [ -f "$_product/$_image.img" ] && { cp "$_product/$_image.img" "$_dest/" || exit 1; }
+  [ -f "$_product/$_image.img" ] && _copy_if_changed "$_product/$_image.img" "$_dest"
 done
-cp "$_source_stamp" "$_dest/" || exit 1
-(cd "$_dest" && find . -name '*.zip' -o -name '*.img' | sort | xargs sha256sum > SHA256SUMS)
+cp -p "$_source_stamp" "$_dest/" || exit 1
+if [ "$_artifacts_changed" = "1" ] || [ ! -s "$_dest/SHA256SUMS" ]; then
+  (cd "$_dest" && find . -name '*.zip' -o -name '*.img' | sort | xargs sha256sum > SHA256SUMS)
+fi
 _info "Done: $_dest"

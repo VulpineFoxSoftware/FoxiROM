@@ -36,7 +36,7 @@ mkdir -p "$_build" "$_rom"
 : > "$_patch_log"
 rm -f "$_source_stamp"
 
-_reset_repos
+_check_patched_repos
 
 _depth_args=()
 [ -n "$SYNC_DEPTH" ] && _depth_args=(--depth="$SYNC_DEPTH")
@@ -103,6 +103,13 @@ fi
 _check_kernel_version
 _check_kernel_patched "$KERNEL_VERSION"
 
+# Clean kernel output repositories of other devices, or of this device if it has no kernel patches
+while IFS= read -r _krepo; do
+  if [ "$_krepo" != "$KERNEL_OUTPUT_REPO" ] || ! _has_kernel_patches; then
+    _clean_kernel_output_repo "$_krepo"
+  fi
+done < <(_all_kernel_output_repos)
+
 # By default Pixel kernels don't compile the core kernel: they download Google's prebuilt one, and patches to it
 # would do nothing. These flags change that. Other manufacturers don't have them.
 if [ "$KERNEL_KIND" = "workspace" ] && [ -d "$_kernel_tree/private/devices/google" ]; then
@@ -121,16 +128,7 @@ if [ "$KERNEL_KIND" = "workspace" ] && [ -d "$_kernel_tree/private/devices/googl
 fi
 
 _info "Applying $PROJECT_NAME patches"
-_count=0
-while IFS='|' read -r _patch _repo; do
-  _name="${_patch#"$_patch_dir"/}"
-  echo -e "Applying ${yellow}${_name}${reset}"
-  _check_repo "$_patch" "$_repo"
-  _apply_patch "$_patch" "$_repo" ||
-    _die "Failed to apply ${_name}! (details: $_patch_log)"
-  _count=$((_count + 1))
-done < <(_selected_patches)
-_restore_times
+_sync_patches || _die "Failed to apply patches! (details: $_patch_log)"
 _print_unused_patches
 
 _add_microg || _die "Failed to add microG!"

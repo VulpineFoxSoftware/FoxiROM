@@ -1,0 +1,92 @@
+--- a/java/aapt2.go
++++ b/java/aapt2.go
+@@ -108,49 +108,51 @@ func aapt2Compile(ctx android.ModuleContext, dir android.Path, paths android.Paths,
+ 		flags = append(flags, "--feature-flags", "@"+featureFlagsPath.String())
+ 	}
+ 
+-	// Shard the input paths so that they can be processed in parallel. If we shard them into too
+-	// small chunks, the additional cost of spinning up aapt2 outweighs the performance gain. The
+-	// current shard size, 100, seems to be a good balance between the added cost and the gain.
+-	// The aapt2 compile actions are trivially short, but each action in ninja takes on the order of
+-	// ~10 ms to run. frameworks/base/core/res/res has >10k resource files, so compiling each one
+-	// with an individual action could take 100 CPU seconds. Sharding them reduces the overhead of
+-	// starting actions by a factor of 100, at the expense of recompiling more files when one
+-	// changes.  Since the individual compiles are trivial it's a good tradeoff.
+-	shards := android.ShardPaths(paths, AAPT2_SHARD_SIZE)
++	var regularPaths, ninePatchPaths android.Paths
++	for _, path := range paths {
++		if strings.HasSuffix(path.Base(), ".9.png") {
++			ninePatchPaths = append(ninePatchPaths, path)
++		} else {
++			regularPaths = append(regularPaths, path)
++		}
++	}
+ 
+ 	ret := make(android.WritablePaths, 0, len(paths))
++	outDir := android.PathForModuleOut(ctx, "aapt2", dir.String()).String()
++	regularFlags := append([]string{"--no-crunch"}, flags...)
+ 
+-	for i, shard := range shards {
+-		// This should be kept in sync with pathToAapt2Path. The aapt2 compile command takes an
+-		// output directory path, but not output file paths. So, outPaths is just where we expect
+-		// the output files will be located.
+-		outPaths := pathsToAapt2Paths(ctx, shard)
+-		ret = append(ret, outPaths...)
+-
+-		shardDesc := ""
+-		if i != 0 {
+-			shardDesc = " " + strconv.Itoa(i+1)
+-		}
+-
+-		ctx.Build(pctx, android.BuildParams{
+-			Rule:        aapt2CompileRule,
+-			Description: "aapt2 compile " + dir.String() + shardDesc,
+-			Implicits:   featureFlagsPaths,
+-			Inputs:      shard,
+-			Outputs:     outPaths,
+-			Args: map[string]string{
+-				// The aapt2 compile command takes an output directory path, but not output file paths.
+-				// outPaths specified above is only used for dependency management purposes. In order for
+-				// the outPaths values to match the actual outputs from aapt2, the dir parameter value
+-				// must be a common prefix path of the paths values, and the top-level path segment used
+-				// below, "aapt2", must always be kept in sync with the one in pathToAapt2Path.
+-				// TODO(b/174505750): Make this easier and robust to use.
+-				"outDir": android.PathForModuleOut(ctx, "aapt2", dir.String()).String(),
+-				"cFlags": strings.Join(flags, " "),
+-			},
+-		})
++	compileBatch := func(batch android.Paths, batchFlags []string, descSuffix string) {
++		if len(batch) == 0 {
++			return
++		}
++		cFlagsStr := strings.Join(batchFlags, " ")
++		shards := android.ShardPaths(batch, AAPT2_SHARD_SIZE)
++		for i, shard := range shards {
++			outPaths := pathsToAapt2Paths(ctx, shard)
++			ret = append(ret, outPaths...)
++
++			shardDesc := descSuffix
++			if i != 0 {
++				shardDesc += " " + strconv.Itoa(i+1)
++			}
++
++			ctx.Build(pctx, android.BuildParams{
++				Rule:        aapt2CompileRule,
++				Description: "aapt2 compile " + dir.String() + shardDesc,
++				Implicits:   featureFlagsPaths,
++				Inputs:      shard,
++				Outputs:     outPaths,
++				Args: map[string]string{
++					"outDir": outDir,
++					"cFlags": cFlagsStr,
++				},
++			})
++		}
+ 	}
+ 
++	compileBatch(regularPaths, regularFlags, "")
++	compileBatch(ninePatchPaths, flags, " (9-patch)")
++
+ 	sort.Slice(ret, func(i, j int) bool {
+ 		return ret[i].String() < ret[j].String()
+ 	})

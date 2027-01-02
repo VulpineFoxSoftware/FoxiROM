@@ -185,8 +185,9 @@ _sync_id() {
 _check_upstream='
   case "$REPO_RREV" in refs/tags/*) exit 0 ;; esac
   if printf %s "$REPO_RREV" | grep -qxE "[0-9a-f]{40}"; then exit 0; fi
+  _cur="$(git rev-parse -q --verify refs/foxirom/base || git rev-parse HEAD)"
   _new="$(git ls-remote "$REPO_REMOTE" "refs/heads/${REPO_RREV#refs/heads/}" | cut -f1)"
-  [ "$_new" = "$(git rev-parse HEAD)" ] || echo "$REPO_PATH"
+  [ "$_new" = "$_cur" ] || echo "$REPO_PATH"
 '
 
 # Updates the repo checkout in the current folder, after repo init. $1 = its stamp file, $2 = our manifest, the
@@ -208,6 +209,7 @@ _sync_tree() {
   else
     rm -f "$_stamp"
   fi
+  _prepare_tree_for_sync "$(pwd)" "${_changed[@]}" || return 1
   repo sync -c --detach -j "$SYNC_JOBS" "$@" "${_changed[@]}" || return 1
   echo "$_id" > "$_stamp"
 }
@@ -222,25 +224,97 @@ _download() {
   mv "$3.part" "$3"
 }
 
+# Syncs directory $1 into $2 in-place without recreating unchanged directories (preserving inodes for Soong's Finder).
+# Remaining arguments are relative paths inside $2 managed by the caller and left alone during cleanup.
+_sync_dir_inplace() {
+  python3 - "$@" <<'EOF'
+import os
+import shutil
+import sys
+
+src, dst, keep = sys.argv[1], sys.argv[2], set(sys.argv[3:])
+expected_files, expected_dirs = set(keep), {"."}
+for rel in keep:
+    d = os.path.dirname(rel)
+    while d:
+        expected_dirs.add(d)
+        d = os.path.dirname(d)
+
+os.makedirs(dst, exist_ok=True)
+for root, dirs, files in os.walk(src):
+    rel_root = os.path.relpath(root, src)
+    expected_dirs.add(rel_root)
+    dst_root = dst if rel_root == "." else os.path.join(dst, rel_root)
+    os.makedirs(dst_root, exist_ok=True)
+    for name in files:
+        rel_file = name if rel_root == "." else f"{rel_root}/{name}"
+        if rel_file in keep:
+            continue
+        expected_files.add(rel_file)
+        sfile = os.path.join(root, name)
+        dfile = os.path.join(dst_root, name)
+        sst = os.lstat(sfile)
+        try:
+            dst_st = os.lstat(dfile)
+            if dst_st.st_size == sst.st_size and dst_st.st_mtime_ns == sst.st_mtime_ns:
+                continue
+            os.unlink(dfile)
+        except FileNotFoundError:
+            pass
+        shutil.copy2(sfile, dfile, follow_symlinks=False)
+
+for root, dirs, files in os.walk(dst, topdown=False):
+    rel_root = os.path.relpath(root, dst)
+    for name in files:
+        rel_file = name if rel_root == "." else f"{rel_root}/{name}"
+        if rel_file not in expected_files:
+            os.unlink(os.path.join(root, name))
+    for name in dirs:
+        rel_dir = name if rel_root == "." else f"{rel_root}/{name}"
+        if rel_dir not in expected_dirs:
+            shutil.rmtree(os.path.join(root, name))
+EOF
+}
+
 # Puts microg/ and the original apps from release.txt into the ROM. They keep their date, so nothing is built again.
 _add_microg() {
-  local _package _hash _url _to="$_rom/vendor/foxirom/microg"
-  rm -rf "$_to"
-  [ "$BUNDLE_MICROG" = "1" ] || return 0
-  mkdir -p "$(dirname "$_to")" && cp -Rp "$_microg" "$_to" || return 1
+  local _package _hash _url _from _dst _keep=() _to="$_rom/vendor/foxirom/microg"
+  if [ "$BUNDLE_MICROG" != "1" ]; then
+    rm -rf "$_to"
+    return 0
+  fi
   while read -r _package _hash _url; do
     [ "$_package" != "#" ] || continue
-    _download "$_url" "$_hash" "$_build/microg/$_package.apk"
-    cp -p --reflink=auto "$_build/microg/$_package.apk" "$_to/" || return 1
+    _keep+=("$_package.apk")
+  done < "$_microg/release.txt"
+  _sync_dir_inplace "$_microg" "$_to" "${_keep[@]}" || return 1
+  while read -r _package _hash _url; do
+    [ "$_package" != "#" ] || continue
+    _from="$_build/microg/$_package.apk"
+    _dst="$_to/$_package.apk"
+    _download "$_url" "$_hash" "$_from"
+    if [ ! -f "$_dst" ] || [ "$(stat -c '%s:%Y' "$_from")" != "$(stat -c '%s:%Y' "$_dst")" ]; then
+      cp -p --reflink=auto "$_from" "$_dst" || return 1
+    fi
   done < "$_microg/release.txt"
 }
 
 # Puts foxirom/ into the ROM with its dates, and adds the libraries from appsource/libraries.txt
 _add_apps() {
-  local _file _hash _url _from _to="$_rom/vendor/foxirom/apps"
+  local _file _hash _url _from _dst _keep=() _to="$_rom/vendor/foxirom/apps"
   # The last two are where they were before
-  rm -rf "$_to" "$_rom/vendor/foxirom/appsource" "$_rom/vendor/foxirom/search"
-  mkdir -p "$(dirname "$_to")" && cp -Rp "$_apps" "$_to" || return 1
+  rm -rf "$_rom/vendor/foxirom/appsource" "$_rom/vendor/foxirom/search"
+  if [ "$DOWNLOAD_APPS" = "1" ]; then
+    while read -r _file _hash _url; do
+      [ "$_file" != "#" ] || continue
+      if [[ "$_file" == *.aar ]]; then
+        _keep+=("appsource/${_file%.aar}.jar")
+      else
+        _keep+=("appsource/$_file")
+      fi
+    done < "$_apps/appsource/libraries.txt"
+  fi
+  _sync_dir_inplace "$_apps" "$_to" "${_keep[@]}" || return 1
   _to="$_to/appsource"
   if [ "$DOWNLOAD_APPS" != "1" ]; then
     rm -rf "$_to"
@@ -251,23 +325,40 @@ _add_apps() {
     _from="$_build/appsource/$_file"
     _download "$_url" "$_hash" "$_from"
     if [[ "$_file" == *.aar ]]; then
-      # Only the code, the rest isn't needed
-      unzip -p "$_from" classes.jar > "$_to/${_file%.aar}.jar" && touch -r "$_from" "$_to/${_file%.aar}.jar" || return 1
+      _dst="$_to/${_file%.aar}.jar"
+      if [ ! -f "$_dst" ] || [ "$(stat -c '%.9Y' "$_from")" != "$(stat -c '%.9Y' "$_dst")" ]; then
+        # Only the code, the rest isn't needed
+        unzip -p "$_from" classes.jar > "$_dst" && touch -r "$_from" "$_dst" || return 1
+      fi
     else
-      cp -p --reflink=auto "$_from" "$_to/" || return 1
+      _dst="$_to/$_file"
+      if [ ! -f "$_dst" ] || [ "$(stat -c '%s:%.9Y' "$_from")" != "$(stat -c '%s:%.9Y' "$_dst")" ]; then
+        cp -p --reflink=auto "$_from" "$_dst" || return 1
+      fi
     fi
   done < "$_to/libraries.txt"
 }
 
 # Short id of the selected patches (names and contents), the translations, microG, our apps and the device
 _patchset_id() {
-  local _patch _repo
   {
     echo "$DEVICE $LINEAGE_BRANCH"
-    _selected_patches | while IFS='|' read -r _patch _repo; do
-      echo "${_patch#"$_patch_dir"/}"
-      cat "$_patch"
-    done
+    python3 - <(_selected_patches) "$_patch_dir" <<'EOF'
+import sys
+
+patches_file, prefix = sys.argv[1], sys.argv[2] + "/"
+out = sys.stdout.buffer
+with open(patches_file, encoding="utf-8") as pf:
+    for line in pf:
+        patch = line.rstrip("\n").split("|", 1)[0]
+        if not patch:
+            continue
+        rel = patch[len(prefix):] if patch.startswith(prefix) else patch
+        out.write(f"{rel}\n".encode())
+        with open(patch, "rb") as f:
+            while chunk := f.read(262144):
+                out.write(chunk)
+EOF
     cat "$_translations"/{own,generated}/*.xml 2>/dev/null
     echo "microG $BUNDLE_MICROG"
     echo "appsource $DOWNLOAD_APPS"
@@ -285,69 +376,172 @@ _print_unused_patches() {
     done
 }
 
-# Puts the source of the ROM back to what upstream has
-_reset_repos() {
-  local _repo _file
-  # Built kernels, of all devices. make-release.sh puts them back.
-  while IFS= read -r _repo; do
-    [ -e "$_rom/$_repo/.git" ] || continue
-    git -C "$_rom/$_repo" checkout -q HEAD -- . || exit 1
-    git -C "$_rom/$_repo" clean -fdq || exit 1
-  done < <(for _file in "$_scripts/emulator.sh" "$_known_dir"/*.sh; do
+# Lists all KERNEL_OUTPUT_REPO paths across known devices
+_all_kernel_output_repos() {
+  local _file
+  for _file in "$_scripts/emulator.sh" "$_known_dir"/*.sh; do
     # shellcheck disable=SC1090
     [ -f "$_file" ] && (KERNEL_OUTPUT_REPO=""; source "$_file"; echo "$KERNEL_OUTPUT_REPO")
-  done | grep . | sort -u)
+  done | grep . | sort -u
+}
+
+# Resets built kernel output in $1 (relative to $_rom) back to clean upstream git state
+_clean_kernel_output_repo() {
+  local _repo="$1"
+  [ -n "$_repo" ] && [ -e "$_rom/$_repo/.git" ] || return 0
+  git -C "$_rom/$_repo" checkout -q HEAD -- . || exit 1
+  git -C "$_rom/$_repo" clean -fdq || exit 1
+}
+
+# Puts the source of the ROM back to what upstream has
+_reset_repos() {
+  local _repo
+  # Built kernels, of all devices. make-release.sh puts them back.
+  while IFS= read -r _repo; do
+    _clean_kernel_output_repo "$_repo"
+  done < <(_all_kernel_output_repos)
   _reset_patched_repos
+}
+
+# Verifies that no repository in $_patched_list has uncommitted edits or own commits (unless DISCARD_CHANGES=1)
+_check_patched_repos() {
+  local _problems=""
+  [ -s "$_patched_list" ] || return 0
+  _problems="$(python3 - "$_root" "$_patched_list" "$_head_ref" <<'EOF'
+import concurrent.futures
+import os
+import subprocess
+import sys
+
+root, patched_list, head_ref = sys.argv[1:4]
+with open(patched_list, encoding="utf-8") as f:
+    raw_repos = [line.strip() for line in f if line.strip()]
+
+def check_one(raw):
+    repo = raw if raw.startswith("/") else os.path.join(root, raw)
+    if not os.path.exists(os.path.join(repo, ".git")):
+        return ""
+    r = subprocess.run(["git", "-C", repo, "rev-parse", "-q", "--verify", head_ref],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        return ""
+    ours = r.stdout.strip()
+    r_head = subprocess.run(["git", "-C", repo, "rev-parse", "HEAD"],
+                            capture_output=True, text=True)
+    if r_head.returncode != 0:
+        sys.exit(1)
+    head = r_head.stdout.strip()
+    r_st = subprocess.run(["git", "-C", repo, "--no-optional-locks", "status",
+                           "--porcelain", "--untracked-files=no"],
+                          capture_output=True, text=True)
+    if r_st.stdout.strip():
+        return f"  {repo} (uncommitted edits)\n"
+    if head != ours:
+        r_anc = subprocess.run(["git", "-C", repo, "merge-base", "--is-ancestor", ours, head])
+        if r_anc.returncode == 0:
+            return f"  {repo} (own commits)\n"
+    return ""
+
+with concurrent.futures.ThreadPoolExecutor(max_workers=16) as pool:
+    results = list(pool.map(check_one, raw_repos))
+sys.stdout.write("".join(results))
+EOF
+)" || exit 1
+
+  if [ -n "$_problems" ] && [ "$DISCARD_CHANGES" != "1" ]; then
+    _die "These repositories have changes which aren't in patches/:\n${_problems}Save them with ${_save_command:-./make-patch.sh}, or set DISCARD_CHANGES=1 to lose them."
+  fi
+}
+
+# Resets one patched repository $1 (absolute path) back to $_base_ref and clears its FoxiROM refs/config
+_reset_one_patched_repo() {
+  local _repo="$1" _ours
+  [ -e "$_repo/.git" ] || return 0
+  _ours="$(git -C "$_repo" rev-parse -q --verify "$_head_ref")" || return 0
+  # Not on top of our patches = a manual repo sync moved it, so HEAD is already upstream
+  if git -C "$_repo" merge-base --is-ancestor "$_ours" HEAD; then
+    git -C "$_repo" reset -q --hard "$_base_ref" || exit 1
+  elif [ "$DISCARD_CHANGES" = "1" ]; then
+    git -C "$_repo" reset -q --hard || exit 1
+  fi
+  git -C "$_repo" update-ref -d "$_base_ref" || exit 1
+  git -C "$_repo" update-ref -d "$_head_ref" || exit 1
+  git -C "$_repo" config --unset-all foxirom.patchset 2>/dev/null || true
 }
 
 # Puts every repository in $_patched_list back on its upstream commit. Checks all of them first, so it either
 # resets everything or changes nothing.
 _reset_patched_repos() {
-  local _repo _head _ours _problems=""
+  local _repo
   [ -f "$_patched_list" ] || return 0
+  _check_patched_repos
+  _save_times < "$_patched_list"
   while IFS= read -r _repo; do
     # Absolute in lists written by older versions
     [[ "$_repo" == /* ]] || _repo="$_root/$_repo"
-    [ -e "$_repo/.git" ] || continue
-    _ours="$(git -C "$_repo" rev-parse -q --verify "$_head_ref")" || continue
-    _head="$(git -C "$_repo" rev-parse HEAD)" || exit 1
-    if [ -n "$(git -C "$_repo" status --porcelain --untracked-files=no)" ]; then
-      _problems+="  $_repo (uncommitted edits)\n"
-    elif [ "$_head" != "$_ours" ] && git -C "$_repo" merge-base --is-ancestor "$_ours" "$_head"; then
-      _problems+="  $_repo (own commits)\n"
-    fi
-  done < "$_patched_list"
-
-  if [ -n "$_problems" ] && [ "$DISCARD_CHANGES" != "1" ]; then
-    _die "These repositories have changes which aren't in patches/:\n${_problems}Save them with ${_save_command:-./make-patch.sh}, or set DISCARD_CHANGES=1 to lose them."
-  fi
-
-  _save_times
-  while IFS= read -r _repo; do
-    # Absolute in lists written by older versions
-    [[ "$_repo" == /* ]] || _repo="$_root/$_repo"
-    [ -e "$_repo/.git" ] || continue
-    _ours="$(git -C "$_repo" rev-parse -q --verify "$_head_ref")" || continue
-    # Not on top of our patches = a manual repo sync moved it, so HEAD is already upstream
-    if git -C "$_repo" merge-base --is-ancestor "$_ours" HEAD; then
-      git -C "$_repo" reset -q --hard "$_base_ref" || exit 1
-    elif [ "$DISCARD_CHANGES" = "1" ]; then
-      git -C "$_repo" reset -q --hard || exit 1
-    fi
-    git -C "$_repo" update-ref -d "$_base_ref" || exit 1
-    git -C "$_repo" update-ref -d "$_head_ref" || exit 1
+    _reset_one_patched_repo "$_repo"
   done < "$_patched_list"
   : > "$_patched_list"
 }
 
-# Taking the patches out and applying them again gives every patched file a new date, and Android would build
-# everything which depends on it again. So remember date and content of these files before...
-_save_times() {
-  local _repo _blob _file
-  # The last run stopped before it gave the dates back, so the saved ones are still the right ones
-  [ ! -f "$_times_list-unused" ] || return 0
+# Resets only the repositories under tree $1 which repo sync is about to update ($2... = relative paths, or empty = all)
+_prepare_tree_for_sync() {
+  local _tree="${1%/}" _rel _repo _target _match _to_reset=() _kept=()
+  shift
+  if [ "$_tree" = "${_rom%/}" ]; then
+    while IFS= read -r _rel; do
+      if [ $# -eq 0 ]; then
+        _clean_kernel_output_repo "$_rel"
+      else
+        for _target in "$@"; do
+          [ "$_target" = "$_rel" ] && _clean_kernel_output_repo "$_rel"
+        done
+      fi
+    done < <(_all_kernel_output_repos)
+  fi
   [ -s "$_patched_list" ] || return 0
   while IFS= read -r _repo; do
+    local _abs="$_repo"
+    [[ "$_abs" == /* ]] || _abs="$_root/$_abs"
+    _match=0
+    if [[ "$_abs" == "$_tree/"* ]]; then
+      if [ $# -eq 0 ]; then
+        _match=1
+      else
+        _rel="${_abs#"$_tree"/}"
+        for _target in "$@"; do
+          [ "$_target" = "$_rel" ] && _match=1 && break
+        done
+      fi
+    fi
+    if [ "$_match" = "1" ]; then
+      _to_reset+=("$_abs")
+    else
+      _kept+=("${_abs#"$_root"/}")
+    fi
+  done < "$_patched_list"
+  [ ${#_to_reset[@]} -gt 0 ] || return 0
+  printf '%s\n' "${_to_reset[@]}" | _save_times
+  for _repo in "${_to_reset[@]}"; do
+    _reset_one_patched_repo "$_repo"
+  done
+  if [ ${#_kept[@]} -gt 0 ]; then
+    printf '%s\n' "${_kept[@]}" > "$_patched_list"
+  else
+    : > "$_patched_list"
+  fi
+}
+
+# Taking the patches out and applying them again gives every patched file a new date, and Android would build
+# everything which depends on it again. So remember date and content of these files before...
+# Reads repository paths (absolute or relative to $_root) from stdin.
+_save_times() {
+  local _repo _blob _file _has_input=0
+  # The last run stopped before it gave the dates back, so the saved ones are still the right ones
+  [ ! -f "$_times_list-unused" ] || { cat >/dev/null; return 0; }
+  while IFS= read -r _repo; do
+    [ -n "$_repo" ] || continue
+    _has_input=1
     [[ "$_repo" == /* ]] || _repo="$_root/$_repo"
     # Only if exactly our commits are checked out
     [ -e "$_repo/.git" ] && git -C "$_repo" diff --quiet "$_head_ref" -- 2>/dev/null || continue
@@ -356,8 +550,12 @@ _save_times() {
         read -r _ _ _ _blob _ <<< "$_blob"
         echo "$(stat -c %.9Y "$_repo/$_file")|$_blob|$_repo|$_file"
       done
-  done < "$_patched_list" > "$_times_list.new"
-  touch "$_times_list-unused" && mv "$_times_list.new" "$_times_list"
+  done > "$_times_list.new"
+  if [ "$_has_input" = "1" ]; then
+    touch "$_times_list-unused" && mv "$_times_list.new" "$_times_list"
+  else
+    rm -f "$_times_list.new"
+  fi
 }
 
 # ... and give the old date back to those with the same content.
@@ -368,7 +566,112 @@ _restore_times() {
     [ "$(git -C "$_repo" rev-parse -q --verify "HEAD:$_file" 2>/dev/null)" = "$_blob" ] &&
       touch -c -d "@$_time" "$_repo/$_file"
   done < "$_times_list"
-  rm -f "$_times_list-unused"
+  rm -f "$_times_list-unused" "$_times_list"
+}
+
+# Applies selected patches incrementally: repositories already at the exact desired patchset commit stay untouched,
+# while changed or removed repositories are reset, re-patched, and have unchanged file timestamps restored.
+# Sets _count to total selected patches.
+_sync_patches() {
+  local _patch _repo _name _hash _plan _to_reset=() _kept=()
+  local -A _want_hash=() _skip_repo=() _refreshed_repo=()
+  _count=0
+
+  _plan="$(python3 - <(_selected_patches) "$_patch_dir" <<'EOF'
+import hashlib
+import sys
+
+patches_file, patch_dir = sys.argv[1], sys.argv[2] + "/"
+by_repo = {}
+order = []
+with open(patches_file, encoding="utf-8") as pf:
+    for line in pf:
+        line = line.rstrip("\n")
+        if not line:
+            continue
+        patch, repo = line.split("|", 1)
+        if repo not in by_repo:
+            by_repo[repo] = hashlib.sha256()
+            order.append(repo)
+        rel = patch[len(patch_dir):] if patch.startswith(patch_dir) else patch
+        h = by_repo[repo]
+        h.update(f"{rel}\0".encode())
+        with open(patch, "rb") as f:
+            while chunk := f.read(262144):
+                h.update(chunk)
+for repo in order:
+    print(f"{repo}|{by_repo[repo].hexdigest()}")
+EOF
+)" || return 1
+
+  while IFS='|' read -r _repo _hash; do
+    [ -n "$_repo" ] || continue
+    _want_hash["$_repo"]="$_hash"
+  done <<< "$_plan"
+
+  if [ -s "$_patched_list" ]; then
+    while IFS= read -r _repo; do
+      [ -n "$_repo" ] || continue
+      [[ "$_repo" == /* ]] || _repo="$_root/$_repo"
+      local _expected="${_want_hash["$_repo"]:-}" _ours="" _head="" _recorded=""
+      if [ -n "$_expected" ] && [ -e "$_repo/.git" ]; then
+        _ours="$(git -C "$_repo" rev-parse -q --verify "$_head_ref" 2>/dev/null || true)"
+        _head="$(git -C "$_repo" rev-parse -q --verify HEAD 2>/dev/null || true)"
+        _recorded="$(git -C "$_repo" config --get foxirom.patchset 2>/dev/null || true)"
+      fi
+      if [ -n "$_expected" ] && [ -n "$_ours" ] && [ "$_head" = "$_ours" ] &&
+         [ "$_recorded" = "$_expected" ] &&
+         git -C "$_repo" rev-parse -q --verify "$_base_ref" >/dev/null 2>&1 &&
+         [ -z "$(git -C "$_repo" --no-optional-locks status --porcelain --untracked-files=no)" ]; then
+        _skip_repo["$_repo"]=1
+        _kept+=("${_repo#"$_root"/}")
+      else
+        _to_reset+=("$_repo")
+      fi
+    done < "$_patched_list"
+  fi
+
+  if [ ${#_to_reset[@]} -gt 0 ]; then
+    printf '%s\n' "${_to_reset[@]}" | _save_times
+    for _repo in "${_to_reset[@]}"; do
+      _reset_one_patched_repo "$_repo"
+    done
+  fi
+  if [ ${#_kept[@]} -gt 0 ]; then
+    printf '%s\n' "${_kept[@]}" > "$_patched_list"
+  elif [ -f "$_patched_list" ]; then
+    : > "$_patched_list"
+  fi
+
+  local -A _patched_now=()
+  while IFS='|' read -r _patch _repo; do
+    [ -n "$_patch" ] || continue
+    _name="${_patch#"$_patch_dir"/}"
+    _check_repo "$_patch" "$_repo"
+    if [ "${_skip_repo["$_repo"]:-0}" = "1" ]; then
+      _count=$((_count + 1))
+      continue
+    fi
+    echo -e "Applying ${yellow}${_name}${reset}"
+    if [ "${_refreshed_repo["$_repo"]:-0}" != "1" ]; then
+      git -C "$_repo" update-index -q --refresh >/dev/null 2>&1
+      _refreshed_repo["$_repo"]=1
+    fi
+    if ! (git -C "$_repo" apply --index --whitespace=nowarn "$_patch" >>"$_patch_log" 2>&1 &&
+          _commit_staged "$_repo" "$(basename "$_patch")" >>"$_patch_log" 2>&1); then
+      _die "Failed to apply ${_name}! (details: $_patch_log)"
+    fi
+    _patched_now["$_repo"]=1
+    _count=$((_count + 1))
+  done < <(_selected_patches)
+
+  for _repo in "${!_patched_now[@]}"; do
+    git -C "$_repo" config foxirom.patchset "${_want_hash["$_repo"]}" || return 1
+  done
+
+  if [ ${#_to_reset[@]} -gt 0 ] || [ -f "$_times_list-unused" ]; then
+    _restore_times
+  fi
 }
 
 # Commits what is staged in $1 with the message $2. Name and date are fixed, so the same patches on
@@ -381,6 +684,7 @@ _commit_staged() {
     git -C "$_repo" update-ref "$_base_ref" HEAD || return 1
     git -C "$_repo" update-ref "$_head_ref" HEAD || return 1
   fi
+  git -C "$_repo" config --unset-all foxirom.patchset 2>/dev/null || true
   _date="$(git -C "$_repo" log -1 --format=%cI "$_base_ref")" || return 1
   GIT_AUTHOR_NAME="$PROJECT_NAME" GIT_AUTHOR_EMAIL="patches@localhost" GIT_AUTHOR_DATE="$_date" \
   GIT_COMMITTER_NAME="$PROJECT_NAME" GIT_COMMITTER_EMAIL="patches@localhost" GIT_COMMITTER_DATE="$_date" \
@@ -427,13 +731,13 @@ _check_kernel_patched() {
 _check_used_kernel() {
   local _used _ours
   if [ "$KERNEL_KIND" = "workspace" ]; then
-    _used="$(get_build_var TARGET_KERNEL_PLATFORM_SOURCE)"
+    _used="$(_get_build_var_cached TARGET_KERNEL_PLATFORM_SOURCE)"
     _ours="$KERNEL_SOURCE"
   elif [[ "$KERNEL_COMMON" == kernel/platform/* ]]; then
-    _used="$(get_build_var TARGET_KERNEL_VERSION)"
+    _used="$(_get_build_var_cached TARGET_KERNEL_VERSION)"
     _ours="$KERNEL_VERSION"
   else
-    _used="$(get_build_var TARGET_KERNEL_SOURCE)"
+    _used="$(_get_build_var_cached TARGET_KERNEL_SOURCE)"
     _ours="$KERNEL_COMMON"
   fi
   [ "${_used%/}" = "$_ours" ] || _die "$DEVICE is built with the kernel '$_used', but we patched '$_ours'."
@@ -441,7 +745,7 @@ _check_used_kernel() {
 
 # Changes with everything the kernel of this device is built from: commits, uncommitted edits and settings
 _kernel_id() {
-  local _path _top _list
+  local _top _list
   if [ "$KERNEL_KIND" = "workspace" ]; then
     _top="$_kernel_tree"
     _list="$(cat "$_top/.repo/project.list")" || return 1
@@ -449,27 +753,90 @@ _kernel_id() {
     _top="$_rom"
     _list="$(grep "^$(dirname "$KERNEL_COMMON")/" "$_top/.repo/project.list")" || return 1
   fi
-  {
-    cat "$_device_file" "$_kernel_tree/user.bazelrc" 2>/dev/null
-    while IFS= read -r _path; do
-      echo "$_path $(git -C "$_top/$_path" rev-parse HEAD)"
-      git -C "$_top/$_path" status --porcelain
-      git -C "$_top/$_path" diff HEAD
-    done <<< "$_list"
-  } | sha256sum
+  python3 - <(printf '%s\n' "$_list") "$_top" "$_device_file" "$_kernel_tree/user.bazelrc" <<'EOF'
+import concurrent.futures
+import hashlib
+import os
+import subprocess
+import sys
+
+list_file, top, device_file, bazelrc = sys.argv[1:5]
+with open(list_file, encoding="utf-8") as lf:
+    paths = [line.rstrip("\n") for line in lf if line.strip()]
+h = hashlib.sha256()
+for cfg in (device_file, bazelrc):
+    if os.path.isfile(cfg):
+        with open(cfg, "rb") as f:
+            h.update(f.read())
+
+def inspect_repo(rel):
+    repo = os.path.join(top, rel)
+    r_head = subprocess.run(["git", "-C", repo, "--no-optional-locks", "rev-parse", "HEAD"],
+                            capture_output=True)
+    head = r_head.stdout.strip()
+    out = bytearray(rel.encode() + b" " + head + b"\n")
+    r_st = subprocess.run(["git", "-C", repo, "--no-optional-locks", "status", "--porcelain"],
+                          capture_output=True)
+    if r_st.stdout:
+        out.extend(r_st.stdout)
+        r_diff = subprocess.run(["git", "-C", repo, "--no-optional-locks", "diff", "HEAD"],
+                                capture_output=True)
+        out.extend(r_diff.stdout)
+    return bytes(out)
+
+with concurrent.futures.ThreadPoolExecutor(max_workers=16) as pool:
+    for chunk in pool.map(inspect_repo, paths):
+        h.update(chunk)
+print(f"{h.hexdigest()}  -")
+EOF
+}
+
+# Footprint of KERNEL_OUTPUT_REPO for the cached kernel in $1, so already-restored trees skip tar extraction
+_kernel_repo_state() {
+  local _repo="$1" _saved="$2"
+  python3 - "$_repo" "$_saved/deleted" "$_saved/files" <<'EOF'
+import hashlib
+import os
+import sys
+
+repo, deleted_path, files_path = sys.argv[1:4]
+for p in (deleted_path, files_path):
+    if not os.path.isfile(p):
+        sys.exit(1)
+h = hashlib.sha256()
+with open(deleted_path, "rb") as f:
+    for rel in f.read().split(b"\0"):
+        if rel and os.path.lexists(os.path.join(repo.encode(), rel)):
+            sys.exit(1)
+with open(files_path, "rb") as f:
+    for rel in f.read().split(b"\0"):
+        if not rel:
+            continue
+        try:
+            st = os.lstat(os.path.join(repo.encode(), rel))
+        except OSError:
+            sys.exit(1)
+        h.update(rel + f":{st.st_size}:{st.st_mtime_ns}\n".encode())
+print(h.hexdigest())
+EOF
 }
 
 # Builds the kernel with the command $1, which puts it into KERNEL_OUTPUT_REPO. If nothing changed since the last
 # build, the saved files are put back instead. They keep their old date, so Android doesn't build more because of it.
 _build_cached_kernel() {
-  local _repo="$_rom/$KERNEL_OUTPUT_REPO" _saved="$_build/kernels/$DEVICE" _id _file
+  local _repo="$_rom/$KERNEL_OUTPUT_REPO" _saved="$_build/kernels/$DEVICE" _id _file _state
   _id="$(_kernel_id)" || return 1
   if [ "$(cat "$_saved/id" 2>/dev/null)" = "$_id" ]; then
     echo "The kernel didn't change since its last build"
+    if [ -f "$_saved/applied" ] && _state="$(_kernel_repo_state "$_repo" "$_saved" 2>/dev/null)" &&
+       [ "$_state" = "$(cat "$_saved/applied" 2>/dev/null)" ]; then
+      return
+    fi
     while IFS= read -r -d '' _file; do
       rm -f "${_repo:?}/$_file"
     done < "$_saved/deleted"
-    tar -xf "$_saved/files.tar" -C "$_repo"
+    tar -xf "$_saved/files.tar" -C "$_repo" || return 1
+    _kernel_repo_state "$_repo" "$_saved" > "$_saved/applied" 2>/dev/null || true
     return
   fi
   rm -rf "$_saved"
@@ -481,5 +848,6 @@ _build_cached_kernel() {
   done > "$_saved/files" || return 1
   # posix keeps the dates exact, not only to the second
   tar --format=posix -cf "$_saved/files.tar" -C "$_repo" --null --no-recursion -T "$_saved/files" || return 1
+  _kernel_repo_state "$_repo" "$_saved" > "$_saved/applied" 2>/dev/null || true
   echo "$_id" > "$_saved/id"
 }

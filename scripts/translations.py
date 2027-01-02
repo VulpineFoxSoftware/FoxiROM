@@ -8,6 +8,8 @@
 Which translation is used: own/<language>.xml, then the rules and the steps in rules.toml. Existing ones always win.
 """
 import fnmatch
+import hashlib
+import json
 import os
 import re
 import sys
@@ -331,7 +333,63 @@ def collect(rom_path, translations, sources):
     print(f"Found {len(result)} translations in {len({config for _, _, config in result})} languages")
 
 
+def _inject_stamp(rom_path, translations, folders, more, output):
+    """Hash of all inputs and outputs of inject(), so unchanged trees skip XML parsing."""
+    h = hashlib.sha256()
+    st_self = os.stat(__file__)
+    h.update(f"self:{st_self.st_mtime_ns}:{st_self.st_size}\n".encode())
+    for sub in ("generated", "own"):
+        sub_dir = os.path.join(translations, sub)
+        entries = sorted(os.listdir(sub_dir)) if os.path.isdir(sub_dir) else ()
+        h.update(f"list:{sub}:{','.join(entries)}\n".encode())
+        for file in entries:
+            if file.endswith(".xml"):
+                st = os.stat(os.path.join(sub_dir, file))
+                h.update(f"{sub}/{file}:{st.st_mtime_ns}:{st.st_size}\n".encode())
+    for folder in folders:
+        for base in ("", *more):
+            path = os.path.join(rom_path, base, folder)
+            if not os.path.isdir(path):
+                continue
+            for values in sorted(os.listdir(path)):
+                if values != "values" and not (values.startswith("values-") and CONFIG.fullmatch(values[7:])):
+                    continue
+                vdir = os.path.join(path, values)
+                if not os.path.isdir(vdir):
+                    continue
+                for xfile in sorted(os.listdir(vdir)):
+                    if xfile.endswith(".xml"):
+                        st = os.stat(os.path.join(vdir, xfile))
+                        h.update(f"in:{base}/{folder}/{values}/{xfile}:{st.st_mtime_ns}:{st.st_size}\n".encode())
+    if os.path.isdir(output):
+        for path, dirs, files in os.walk(output):
+            dirs.sort()
+            for name in sorted(files):
+                full = os.path.join(path, name)
+                st = os.stat(full)
+                rel = os.path.relpath(full, output)
+                h.update(f"out:{rel}:{st.st_mtime_ns}:{st.st_size}\n".encode())
+    else:
+        h.update(b"no-output\n")
+    return h.hexdigest()
+
+
 def inject(rom_path, translations):
+    more = overlays(rom_path)
+    output = os.path.join(rom_path, OUTPUT)
+    stamp_file = os.path.join(os.path.dirname(os.path.abspath(translations)), "build", "translations.stamp")
+    try:
+        if os.path.isfile(stamp_file):
+            with open(stamp_file, encoding="utf-8") as f:
+                cached = json.load(f)
+            cached_folders = cached.get("folders")
+            if isinstance(cached_folders, list) and cached.get("stamp") == _inject_stamp(
+                    rom_path, translations, cached_folders, more, output):
+                for line in cached.get("lines", ()):
+                    print(line)
+                return
+    except (OSError, ValueError):
+        pass
     generated = read_list(os.path.join(translations, "generated"))
     own = read_list(os.path.join(translations, "own"))
     wanted = generated | own
@@ -339,8 +397,9 @@ def inject(rom_path, translations):
     for folder, name, _ in wanted:
         if os.path.isdir(os.path.join(rom_path, folder, "values")):
             names[folder].add(name)
-    rom = Texts(rom_path, sorted(names), overlays(rom_path), names)
-    files, outdated = defaultdict(list), 0
+    sorted_folders = sorted(names)
+    rom = Texts(rom_path, sorted_folders, more, names)
+    files, outdated, lines = defaultdict(list), 0, []
     for (folder, name, config), (text, english) in sorted(wanted.items()):
         current = rom.english.get(folder, {}).get(name)
         if current is None or not rom.is_missing(folder, name, config):
@@ -349,24 +408,35 @@ def inject(rom_path, translations):
         if english is not None and plain(current) != plain(english):
             outdated += 1
             if is_own:
-                print(f"  Outdated: own/{config}.xml: {name}, the English text is now: {plain(current)}")
+                msg = f"  Outdated: own/{config}.xml: {name}, the English text is now: {plain(current)}"
+                print(msg)
+                lines.append(msg)
             continue
         if not fits(current, text) or re.search(r"(?<!\\)'", text) and not text.startswith('"'):
             sys.exit(f"{'own' if is_own else 'generated'}/{config}.xml: {name}: needs the same %s and <b> as the English "
                      "text, and \\' instead of '")
         files[f"{folder}/values-{config}/{FILE}"].append(f"    <string name={quoteattr(name)}>{text}</string>\n")
-    output = os.path.join(rom_path, OUTPUT)
     for file, strings in files.items():
         write(os.path.join(output, file), f'<?xml version="1.0" encoding="utf-8"?>\n<!-- Made by make-source.sh from '
               f'translations/ -->\n<resources xmlns:xliff="{XLIFF}">\n{"".join(strings)}</resources>\n')
-    for path, _, names in os.walk(output, topdown=False):
-        for name in names:
-            if os.path.relpath(os.path.join(path, name), output) not in files:
-                os.remove(os.path.join(path, name))
-        if not os.listdir(path):
-            os.rmdir(path)
-    print(f"{sum(map(len, files.values()))} translations added" + (f", {outdated} are outdated: run ./update-translation.sh"
-                                                                  if outdated else ""))
+    if os.path.isdir(output):
+        for path, _, fnames in os.walk(output, topdown=False):
+            for name in fnames:
+                if os.path.relpath(os.path.join(path, name), output) not in files:
+                    os.remove(os.path.join(path, name))
+            if not os.listdir(path):
+                os.rmdir(path)
+    summary = f"{sum(map(len, files.values()))} translations added" + (
+        f", {outdated} are outdated: run ./update-translation.sh" if outdated else "")
+    print(summary)
+    lines.append(summary)
+    try:
+        os.makedirs(os.path.dirname(stamp_file), exist_ok=True)
+        new_stamp = _inject_stamp(rom_path, translations, sorted_folders, more, output)
+        with open(stamp_file, "w", encoding="utf-8") as f:
+            json.dump({"stamp": new_stamp, "folders": sorted_folders, "lines": lines}, f)
+    except OSError:
+        pass
 
 
 def load_rules(file):

@@ -1,0 +1,1556 @@
+Subject: [PATCH] Speed up Finder and Siso startup
+
+Before compilation starts on incremental builds, Finder stats ~450k cached
+directories in alphabetical path order, and Siso stats ~640k entries from
+out/.siso_fs_state in alphabetical path order and re-hashes regenerated
+multi-GB .ninja files from disk. On rotational disks or after VFS cache
+eviction, those random seeks stall startup for several minutes.
+
+- Sort Finder's cached directory Lstat calls by cached inode number so cold
+  inode tables are swept sequentially.
+- Preserve timestamps on out/combined-*.ninja and out/last_kati_suffix when
+  unchanged so Siso does not invalidate them on every build.
+- Implement Siso's Watchman JSON CLI protocol (`SISO_FSMONITOR`) directly in
+  soong_ui (via out/soong/.watchman/watchman -> ../../soong_ui), scanning
+  source entries in ascending inode order in parallel with Kati and out/
+  entries right before Ninja starts so Siso skips ~640k random Lstats.
+- Pass `--batch=false` and `--fs_digest_xattr=user.siso.sha256` to Siso,
+  maintaining verified SHA-256 xattrs on .ninja files so Siso's digester
+  never re-reads multi-GB .ninja manifests from disk.
+---
+diff --git a/cmd/soong_ui/main.go b/cmd/soong_ui/main.go
+index b7efbaa..1d23210 100644
+--- a/cmd/soong_ui/main.go
++++ b/cmd/soong_ui/main.go
+@@ -128,6 +128,10 @@ func deleteStaleMetrics(metricsFilePathSlice []string) error {
+ // Command is the type of soong_ui execution. Only one type of
+ // execution is specified. The args are specific to the command.
+ func main() {
++	if filepath.Base(os.Args[0]) == "watchman" {
++		os.Exit(build.RunSisoWatchmanCLI(os.Args[1:]))
++	}
++
+ 	shared.ReexecWithDelveMaybe(os.Getenv("SOONG_UI_DELVE"), shared.ResolveDelveBinary())
+ 
+ 	buildStarted := time.Now()
+diff --git a/finder/finder.go b/finder/finder.go
+index 054ccd6..94321fe 100644
+--- a/finder/finder.go
++++ b/finder/finder.go
+@@ -791,29 +791,11 @@ func (f *Finder) validateCacheHeader(cacheReader *bufio.Reader) bool {
+ 	return true
+ }
+ 
+-// loadBytes compares the cache info in <data> to the state of the filesystem
+-// loadBytes returns a map representing <data> and also a slice of dirs that need to be re-walked
+-func (f *Finder) loadBytes(id int, data []byte) (m *pathMap, dirsToWalk []string, err error) {
+-
+-	helperStartTime := time.Now()
+-
+-	cachedNodes, err := f.parseCacheEntry(data)
+-	if err != nil {
+-		return nil, nil, fmt.Errorf("Failed to parse block %v: %v\n", id, err.Error())
+-	}
+-
+-	unmarshalDate := time.Now()
+-	f.verbosef("Unmarshaled %v objects for %v in %v\n",
+-		len(cachedNodes), id, unmarshalDate.Sub(helperStartTime))
+-
++// buildBlockTree builds the pathMap and list of changed directories for a parsed cache block
++// using pre-fetched filesystem stats.
++func (f *Finder) buildBlockTree(id int, cachedNodes []dirFullInfo, stats []statResponse) (m *pathMap, dirsToWalk []string) {
++	buildStartTime := time.Now()
+ 	tempMap := newPathMap("/")
+-	stats := make([]statResponse, len(cachedNodes))
+-
+-	for i, node := range cachedNodes {
+-		// check the file system for an updated timestamp
+-		stats[i] = f.statDirSync(node.Path)
+-	}
+-
+ 	dirsToWalk = []string{}
+ 	for i, cachedNode := range cachedNodes {
+ 		updated := stats[i]
+@@ -835,6 +817,32 @@ func (f *Finder) loadBytes(id int, data []byte) (m *pathMap, dirsToWalk []string
+ 	// thereby improving parallelism of subsequent searches
+ 	tempMap.UpdateNumDescendentsRecursive()
+ 
++	f.verbosef("Built tree of block %v in %v\n", id, time.Since(buildStartTime))
++	return tempMap, dirsToWalk
++}
++
++// loadBytes compares the cache info in <data> to the state of the filesystem
++// loadBytes returns a map representing <data> and also a slice of dirs that need to be re-walked
++func (f *Finder) loadBytes(id int, data []byte) (m *pathMap, dirsToWalk []string, err error) {
++
++	helperStartTime := time.Now()
++
++	cachedNodes, err := f.parseCacheEntry(data)
++	if err != nil {
++		return nil, nil, fmt.Errorf("Failed to parse block %v: %v\n", id, err.Error())
++	}
++
++	unmarshalDate := time.Now()
++	f.verbosef("Unmarshaled %v objects for %v in %v\n",
++		len(cachedNodes), id, unmarshalDate.Sub(helperStartTime))
++
++	stats := make([]statResponse, len(cachedNodes))
++	for i, node := range cachedNodes {
++		// check the file system for an updated timestamp
++		stats[i] = f.statDirSync(node.Path)
++	}
++
++	tempMap, dirsToWalk := f.buildBlockTree(id, cachedNodes, stats)
+ 	f.verbosef("Statted inodes of block %v in %v\n", id, time.Now().Sub(unmarshalDate))
+ 	return tempMap, dirsToWalk, nil
+ }
+@@ -899,98 +907,112 @@ func (f *Finder) startFromExternalCache() (err error) {
+ 	}
+ 	go readBlocks()
+ 
+-	// Read from <blockChannel> and stream the responses into <resultChannel>.
+-	type workResponse struct {
+-		id          int
+-		err         error
+-		tree        *pathMap
+-		updatedDirs []string
+-	}
+-	resultChannel := make(chan workResponse)
+-	processBlocks := func() {
+-		numProcessed := 0
+-		threadPool := newThreadPool(f.numDbLoadingThreads)
+-		for {
+-			// get a block to process
+-			block, received := <-blockChannel
+-			if !received {
+-				break
++	// Read all blocks and unmarshal them in parallel first so we can sort Lstat calls by
++	// cached inode number (avoiding hundreds of thousands of random seeks on cold disks).
++	type parsedBlock struct {
++		id    int
++		err   error
++		nodes []dirFullInfo
++	}
++	var parsedMu sync.Mutex
++	var parsedBlocks []parsedBlock
++	parsePool := newThreadPool(f.numDbLoadingThreads)
++	var readErr error
++	for block := range blockChannel {
++		if block.err != nil {
++			readErr = block.err
++			continue
++		}
++		if readErr != nil {
++			continue
++		}
++		b := block
++		parsePool.Run(func() {
++			nodes, parseErr := f.parseCacheEntry(b.data)
++			if parseErr != nil {
++				parseErr = fmt.Errorf("Failed to parse block %v: %v\n", b.id, parseErr.Error())
+ 			}
++			parsedMu.Lock()
++			parsedBlocks = append(parsedBlocks, parsedBlock{id: b.id, err: parseErr, nodes: nodes})
++			parsedMu.Unlock()
++		})
++	}
++	parsePool.Wait()
++	if readErr != nil {
++		return readErr
++	}
++	sort.Slice(parsedBlocks, func(i, j int) bool {
++		return parsedBlocks[i].id < parsedBlocks[j].id
++	})
++	totalNodes := 0
++	for _, pb := range parsedBlocks {
++		if pb.err != nil {
++			return pb.err
++		}
++		totalNodes += len(pb.nodes)
++	}
+ 
+-			if block.err != nil {
+-				resultChannel <- workResponse{err: block.err}
+-				break
+-			}
+-			numProcessed++
+-			// wait until there is CPU available to process it
+-			threadPool.Run(
+-				func() {
+-					processStartTime := time.Now()
+-					f.verbosef("Starting to process block %v after %v\n",
+-						block.id, processStartTime.Sub(startTime))
+-					tempMap, updatedDirs, err := f.loadBytes(block.id, block.data)
+-					var response workResponse
+-					if err != nil {
+-						f.verbosef(
+-							"Block %v failed to parse with error %v\n",
+-							block.id, err)
+-						response = workResponse{err: err}
+-					} else {
+-						response = workResponse{
+-							id:          block.id,
+-							err:         nil,
+-							tree:        tempMap,
+-							updatedDirs: updatedDirs,
+-						}
+-					}
+-					f.verbosef("Processed block %v in %v\n",
+-						block.id, time.Since(processStartTime),
+-					)
+-					resultChannel <- response
+-				},
+-			)
++	type statTarget struct {
++		inode uint64
++		block int
++		index int
++	}
++	order := make([]statTarget, 0, totalNodes)
++	blockStats := make([][]statResponse, len(parsedBlocks))
++	for bIdx, pb := range parsedBlocks {
++		blockStats[bIdx] = make([]statResponse, len(pb.nodes))
++		for nIdx, node := range pb.nodes {
++			order = append(order, statTarget{inode: node.Inode, block: bIdx, index: nIdx})
+ 		}
+-		threadPool.Wait()
+-		f.verbosef("Finished processing %v blocks in %v\n",
+-			numProcessed, time.Since(startTime))
+-		close(resultChannel)
+ 	}
+-	go processBlocks()
++	sort.Slice(order, func(i, j int) bool {
++		return order[i].inode < order[j].inode
++	})
+ 
+-	// Read from <resultChannel> and use the results
+-	combineResults := func() (err error) {
+-		for {
+-			result, received := <-resultChannel
+-			if !received {
+-				break
+-			}
+-			if err != nil {
+-				// In case of an error, wait for work to complete before
+-				// returning the error. This ensures that any subsequent
+-				// work doesn't need to compete for resources (and possibly
+-				// fail due to, for example, a filesystem limit on the number of
+-				// concurrently open files) with past work.
+-				continue
+-			}
+-			if result.err != nil {
+-				err = result.err
+-				continue
+-			}
+-			// update main tree
+-			mainTree.MergeIn(result.tree)
+-			// record any new directories that we will need to Stat()
+-			updatedNodes := make([]*pathMap, len(result.updatedDirs))
+-			for j, dir := range result.updatedDirs {
+-				node := mainTree.GetNode(dir, false)
+-				updatedNodes[j] = node
++	var nextIdx int64 = -1
++	statWorkers := f.numDbLoadingThreads
++	if statWorkers > len(order) {
++		statWorkers = len(order)
++	}
++	var statWg sync.WaitGroup
++	for w := 0; w < statWorkers; w++ {
++		statWg.Add(1)
++		go func() {
++			defer statWg.Done()
++			for {
++				k := int(atomic.AddInt64(&nextIdx, 1))
++				if k >= len(order) {
++					return
++				}
++				t := order[k]
++				blockStats[t.block][t.index] = f.statDirSync(parsedBlocks[t.block].nodes[t.index].Path)
+ 			}
+-			nodesToWalk = append(nodesToWalk, updatedNodes)
+-		}
+-		return err
++		}()
+ 	}
+-	err = combineResults()
+-	if err != nil {
+-		return err
++	statWg.Wait()
++
++	type builtBlock struct {
++		tree        *pathMap
++		updatedDirs []string
++	}
++	built := make([]builtBlock, len(parsedBlocks))
++	buildPool := newThreadPool(f.numDbLoadingThreads)
++	for bIdx := range parsedBlocks {
++		idx := bIdx
++		buildPool.Run(func() {
++			tree, updated := f.buildBlockTree(parsedBlocks[idx].id, parsedBlocks[idx].nodes, blockStats[idx])
++			built[idx] = builtBlock{tree: tree, updatedDirs: updated}
++		})
++	}
++	buildPool.Wait()
++
++	for _, res := range built {
++		mainTree.MergeIn(res.tree)
++		updatedNodes := make([]*pathMap, len(res.updatedDirs))
++		for j, dir := range res.updatedDirs {
++			updatedNodes[j] = mainTree.GetNode(dir, false)
++		}
++		nodesToWalk = append(nodesToWalk, updatedNodes)
+ 	}
+ 
+ 	f.nodes = *mainTree
+diff --git a/ui/build/Android.bp b/ui/build/Android.bp
+index 857d764..8971b10 100644
+--- a/ui/build/Android.bp
++++ b/ui/build/Android.bp
+@@ -71,6 +71,7 @@ bootstrap_go_package {
+         "proc_sync.go",
+         "rbe.go",
+         "sandbox_config.go",
++        "siso_fsmonitor.go",
+         "soong.go",
+         "test_build.go",
+         "update_api.go",
+@@ -83,6 +84,7 @@ bootstrap_go_package {
+         "environment_test.go",
+         "proc_sync_test.go",
+         "rbe_test.go",
++        "siso_fsmonitor_test.go",
+         "soong_test.go",
+         "staging_snapshot_test.go",
+         "util_test.go",
+@@ -91,12 +93,14 @@ bootstrap_go_package {
+         srcs: [
+             "config_darwin.go",
+             "sandbox_darwin.go",
++            "siso_fsmonitor_darwin.go",
+         ],
+     },
+     linux: {
+         srcs: [
+             "config_linux.go",
+             "sandbox_linux.go",
++            "siso_fsmonitor_linux.go",
+         ],
+         testSrcs: [
+             "sandbox_linux_test.go",
+diff --git a/ui/build/build.go b/ui/build/build.go
+index cedaa01..72796e8 100644
+--- a/ui/build/build.go
++++ b/ui/build/build.go
+@@ -15,6 +15,7 @@
+ package build
+ 
+ import (
++	"bytes"
+ 	"crypto/sha256"
+ 	"encoding/base64"
+ 	"fmt"
+@@ -126,15 +127,11 @@ func createCombinedBuildNinjaFile(ctx Context, config Config) {
+ 		}
+ 	}
+ 
+-	file, err := os.Create(config.CombinedNinjaFile())
+-	if err != nil {
+-		ctx.Fatalln("Failed to create combined ninja file:", err)
+-	}
+-	defer file.Close()
+-
+-	if err := combinedBuildNinjaTemplate.Execute(file, config); err != nil {
++	var buf bytes.Buffer
++	if err := combinedBuildNinjaTemplate.Execute(&buf, config); err != nil {
+ 		ctx.Fatalln("Failed to write combined ninja file:", err)
+ 	}
++	writeValueIfChanged(ctx, config.CombinedNinjaFile(), buf.String())
+ }
+ 
+ // These are bitmasks which can be used to check whether various flags are set
+@@ -386,6 +383,11 @@ func Build(ctx Context, config Config) {
+ 		debug.FreeOSMemory()
+ 	}
+ 
++	var sisoOpt *SisoStartupOptimizer
++	if what&RunNinja != 0 {
++		sisoOpt = StartSisoStartupOptimizer(ctx, config)
++	}
++
+ 	if what&RunKati != 0 {
+ 		runKatiCleanSpec(ctx, config)
+ 		runKatiBuild(ctx, config)
+@@ -399,7 +401,7 @@ func Build(ctx Context, config Config) {
+ 		}
+ 	}
+ 
+-	os.WriteFile(config.LastKatiSuffixFile(), []byte(config.KatiSuffix()), 0666) // a+rw
++	writeValueIfChanged(ctx, config.LastKatiSuffixFile(), config.KatiSuffix())
+ 
+ 	// Write combined ninja file
+ 	createCombinedBuildNinjaFile(ctx, config)
+@@ -421,6 +423,7 @@ func Build(ctx Context, config Config) {
+ 			installCleanIfNecessary(ctx, config)
+ 		}
+ 		partialCompileCleanIfNecessary(ctx, config)
++		sisoOpt.FinishBeforeNinja(ctx, config)
+ 		runNinjaForBuild(ctx, config)
+ 		runtime.GC()
+ 		debug.FreeOSMemory()
+diff --git a/ui/build/ninja.go b/ui/build/ninja.go
+index 307e7df..ae5ba34 100644
+--- a/ui/build/ninja.go
++++ b/ui/build/ninja.go
+@@ -93,6 +93,19 @@ func runNinja(ctx Context, config Config, ninjaArgs []string) {
+ 			"--local_jobs", strconv.Itoa(config.Parallel()),
+ 			"--log_dir", config.LogsDir(),
+ 		}
++		extraEnvArgs := []string{}
++		if v, ok := config.Environment().Get("NINJA_ARGS"); ok {
++			extraEnvArgs = append(extraEnvArgs, strings.Fields(v)...)
++		}
++		if v, ok := config.Environment().Get("NINJA_EXTRA_ARGS"); ok {
++			extraEnvArgs = append(extraEnvArgs, strings.Fields(v)...)
++		}
++		if !hasExplicitBatchArg(ninjaArgs) && !hasExplicitBatchArg(extraEnvArgs) {
++			args = append(args, "--batch=false")
++		}
++		if sisoPlatformSupported() {
++			args = append(args, "--fs_digest_xattr="+sisoDigestXattrName)
++		}
+ 		if value := config.SisoConfigDir(); value != "" {
+ 			value = createSisoConfigDir(ctx, config, value)
+ 			args = append(args, fmt.Sprintf("--config_repo_dir=%s", value))
+@@ -350,8 +363,18 @@ func runNinja(ctx Context, config Config, ninjaArgs []string) {
+ 			"SISO_PROJECT",
+ 			"SISO_CREDENTIAL_HELPER",
+ 			"SISO_LIMITS",
++			"SISO_FSMONITOR",
++			sisoWatchmanEnvRoot,
++			sisoWatchmanEnvClock,
++			sisoWatchmanEnvPrev,
++			sisoWatchmanEnvState,
+ 		}, config.BuildBrokenNinjaUsesEnvVars()...)...)
+ 	}
++	if sisoOpt := takeActiveSisoOptimizer(); sisoOpt != nil {
++		for k, v := range sisoOpt.readyEnv {
++			cmd.Environment.Set(k, v)
++		}
++	}
+ 
+ 	cmd.Environment.Set("DIST_DIR", config.DistDir())
+ 	cmd.Environment.Set("SHELL", "/bin/bash")
+diff --git a/ui/build/siso_fsmonitor.go b/ui/build/siso_fsmonitor.go
+new file mode 100644
+index 0000000..af75692
+--- /dev/null
++++ b/ui/build/siso_fsmonitor.go
+@@ -0,0 +1,804 @@
++// Copyright 2026 Google Inc. All rights reserved.
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//     http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++package build
++
++import (
++	"bufio"
++	"compress/gzip"
++	"crypto/sha256"
++	"encoding/binary"
++	"encoding/hex"
++	"encoding/json"
++	"errors"
++	"fmt"
++	"io"
++	"os"
++	"path/filepath"
++	"runtime"
++	"slices"
++	"strings"
++	"sync"
++	"sync/atomic"
++	"time"
++
++	"github.com/google/blueprint"
++)
++
++const (
++	sisoDigestXattrName     = "user.siso.sha256"
++	sisoDigestMetaXattrName = "user.siso.meta"
++
++	sisoWatchmanVersion     = "2024.01"
++	sisoInodeCacheMagic     = "SISOIC01"
++	sisoWatchmanEnvRoot     = "SISO_WATCHMAN_ROOT"
++	sisoWatchmanEnvClock    = "SISO_WATCHMAN_CLOCK"
++	sisoWatchmanEnvPrev     = "SISO_WATCHMAN_PREV_CLOCK"
++	sisoWatchmanEnvState    = "SISO_WATCHMAN_STATE"
++	sisoInodeCacheFileName = ".siso_inode_cache"
++	sisoWatchmanDirName    = ".watchman"
++	sisoWatchmanSinceName  = "since.json"
++)
++
++type watchmanListReply struct {
++	Version string   `json:"version"`
++	Roots   []string `json:"roots"`
++}
++
++type watchmanClockReply struct {
++	Version string `json:"version"`
++	Clock   string `json:"clock"`
++}
++
++type watchmanSinceFile struct {
++	Name   string `json:"name"`
++	Exists bool   `json:"exists"`
++}
++
++type watchmanSinceReply struct {
++	Version string              `json:"version"`
++	Clock   string              `json:"clock"`
++	Files   []watchmanSinceFile `json:"files"`
++}
++
++// RunSisoWatchmanCLI implements the minimal Watchman JSON CLI protocol used by
++// Siso's watchmanutil package (`watch-list`, `clock <dir>`, `since <dir> <token>`),
++// backed by the inode-sorted state scan computed by soong_ui right before Siso starts.
++func RunSisoWatchmanCLI(args []string) int {
++	if len(args) == 0 {
++		return 1
++	}
++	root := os.Getenv(sisoWatchmanEnvRoot)
++	clock := os.Getenv(sisoWatchmanEnvClock)
++	if root == "" || clock == "" {
++		return 1
++	}
++
++	switch args[0] {
++	case "watch-list":
++		out, err := json.Marshal(watchmanListReply{
++			Version: sisoWatchmanVersion,
++			Roots:   []string{filepath.Clean(root)},
++		})
++		if err != nil {
++			return 1
++		}
++		_, _ = os.Stdout.Write(append(out, '\n'))
++		return 0
++
++	case "clock":
++		if len(args) < 2 || filepath.Clean(args[1]) != filepath.Clean(root) {
++			return 1
++		}
++		out, err := json.Marshal(watchmanClockReply{
++			Version: sisoWatchmanVersion,
++			Clock:   clock,
++		})
++		if err != nil {
++			return 1
++		}
++		_, _ = os.Stdout.Write(append(out, '\n'))
++		return 0
++
++	case "since":
++		if len(args) < 3 || filepath.Clean(args[1]) != filepath.Clean(root) {
++			return 1
++		}
++		prev := os.Getenv(sisoWatchmanEnvPrev)
++		stateFile := os.Getenv(sisoWatchmanEnvState)
++		if prev == "" || args[2] != prev || stateFile == "" {
++			return 1
++		}
++		f, err := os.Open(stateFile)
++		if err != nil {
++			return 1
++		}
++		defer f.Close()
++		if _, err := io.Copy(os.Stdout, f); err != nil {
++			return 1
++		}
++		return 0
++
++	default:
++		return 1
++	}
++}
++
++type sisoStateEntry struct {
++	name      string
++	mtime     int64
++	size      int64
++	ino       uint64
++	target    string
++	hasDigest bool
++	isExec    bool
++	changed   bool
++	exists    bool
++}
++
++type SisoStartupOptimizer struct {
++	enabled    bool
++	execRoot   string
++	absOutDir  string
++	soongDir   string
++	statePath  string
++	cachePath  string
++	watchDir   string
++	watchBin   string
++	sincePath  string
++	clock      string
++	prevClock  string
++	readyEnv   map[string]string
++
++	initWg        sync.WaitGroup
++	initErr       error
++	noState       bool
++	sourceEntries []sisoStateEntry
++	outEntries    []sisoStateEntry
++}
++
++var (
++	activeSisoOptMu sync.Mutex
++	activeSisoOpt   *SisoStartupOptimizer
++)
++
++func setActiveSisoOptimizer(opt *SisoStartupOptimizer) {
++	activeSisoOptMu.Lock()
++	activeSisoOpt = opt
++	activeSisoOptMu.Unlock()
++}
++
++func takeActiveSisoOptimizer() *SisoStartupOptimizer {
++	activeSisoOptMu.Lock()
++	defer activeSisoOptMu.Unlock()
++	opt := activeSisoOpt
++	activeSisoOpt = nil
++	return opt
++}
++
++// StartSisoStartupOptimizer begins reading out/.siso_fs_state and statting read-only
++// source entries in ascending inode order in the background while dumpvars/Soong/Kati run.
++func StartSisoStartupOptimizer(ctx Context, config Config) *SisoStartupOptimizer {
++	if !sisoPlatformSupported() || config.ninjaCommand != NINJA_SISO {
++		return nil
++	}
++	if v, ok := config.Environment().Get("SISO_FSMONITOR"); ok && v != "" {
++		// Respect user-supplied external fsmonitor.
++		return nil
++	}
++	cwd, err := os.Getwd()
++	if err != nil {
++		return nil
++	}
++	execRoot, err := filepath.Abs(cwd)
++	if err != nil {
++		return nil
++	}
++	absOut, err := filepath.Abs(config.OutDir())
++	if err != nil {
++		return nil
++	}
++	soongDir, err := filepath.Abs(config.SoongOutDir())
++	if err != nil {
++		return nil
++	}
++	watchDir := filepath.Join(soongDir, sisoWatchmanDirName)
++	opt := &SisoStartupOptimizer{
++		enabled:   true,
++		execRoot:  execRoot,
++		absOutDir: absOut,
++		soongDir:  soongDir,
++		statePath: filepath.Join(absOut, ".siso_fs_state"),
++		cachePath: filepath.Join(soongDir, sisoInodeCacheFileName),
++		watchDir:  watchDir,
++		watchBin:  filepath.Join(watchDir, "watchman"),
++		sincePath: filepath.Join(watchDir, sisoWatchmanSinceName),
++		clock:     fmt.Sprintf("c:%d:%d", os.Getpid(), time.Now().UnixNano()),
++	}
++	opt.initWg.Add(1)
++	go opt.scanSourceEntries()
++	return opt
++}
++
++func (o *SisoStartupOptimizer) scanSourceEntries() {
++	defer o.initWg.Done()
++
++	f, err := os.Open(o.statePath)
++	if err != nil {
++		if os.IsNotExist(err) {
++			o.noState = true
++			return
++		}
++		o.initErr = err
++		return
++	}
++	gz, err := gzip.NewReader(f)
++	if err != nil {
++		f.Close()
++		o.initErr = err
++		return
++	}
++	raw, err := io.ReadAll(gz)
++	_ = gz.Close()
++	_ = f.Close()
++	if err != nil {
++		o.initErr = err
++		return
++	}
++
++	entries, lastChecked, err := parseSisoStateWire(raw)
++	// Allow the uncompressed protobuf buffer to be collected immediately.
++	raw = nil
++	if err != nil {
++		o.initErr = err
++		return
++	}
++	o.prevClock = lastChecked
++
++	inodeMap := loadSisoInodeCache(o.cachePath)
++	outPrefix := o.absOutDir + string(filepath.Separator)
++	sourceEntries := make([]sisoStateEntry, 0, len(entries)/2)
++	outEntries := make([]sisoStateEntry, 0, len(entries)/2)
++	for i := range entries {
++		e := entries[i]
++		if ino, ok := inodeMap[e.name]; ok {
++			e.ino = ino
++		}
++		if e.name == o.absOutDir || strings.HasPrefix(e.name, outPrefix) {
++			outEntries = append(outEntries, e)
++		} else {
++			sourceEntries = append(sourceEntries, e)
++		}
++	}
++	entries = nil
++
++	statSisoEntriesByInode(sourceEntries)
++	o.sourceEntries = sourceEntries
++	o.outEntries = outEntries
++}
++
++// FinishBeforeNinja completes the out/ entry scan after all setup/Soong/Kati writes to out/
++// have finished, writes the Watchman diff file, and prepares Siso's environment variables.
++func (o *SisoStartupOptimizer) FinishBeforeNinja(ctx Context, config Config) {
++	if o == nil || !o.enabled {
++		return
++	}
++	start := time.Now()
++	o.initWg.Wait()
++
++	// Ensure Soong, Kati, and combined .ninja files carry up-to-date SHA-256 xattrs so Siso's
++	// digester never has to re-read multi-GB .ninja files from disk. When already up to date,
++	// this only checks file metadata and xattrs (< 1ms).
++	var ninjaFiles []string
++	if soongNinja := config.SoongNinjaFile(); soongNinja != "" {
++		if _, err := os.Stat(soongNinja); err == nil {
++			ninjaFiles = append(ninjaFiles, soongNinja)
++			ninjaFiles = append(ninjaFiles, blueprint.GetNinjaShardFiles(soongNinja)...)
++		}
++	}
++	if !config.SkipKatiNinja() && config.HasKatiSuffix() {
++		ninjaFiles = append(ninjaFiles, config.KatiBuildNinjaFile(), config.KatiPackageNinjaFile())
++	}
++	ninjaFiles = append(ninjaFiles, config.CombinedNinjaFile())
++	ensureNinjaDigests(ninjaFiles)
++
++	if err := o.ensureWatchmanSymlink(config); err != nil {
++		ctx.Verbosef("siso watchman symlink setup skipped: %v\n", err)
++		return
++	}
++
++	if o.noState {
++		// Clean build: enable watchman so Siso records a ClockToken at the end of this build.
++		o.readyEnv = map[string]string{
++			"SISO_FSMONITOR":     o.watchBin,
++			sisoWatchmanEnvRoot:  o.execRoot,
++			sisoWatchmanEnvClock: o.clock,
++		}
++		setActiveSisoOptimizer(o)
++		return
++	}
++	if o.initErr != nil {
++		ctx.Verbosef("siso fs_state pre-scan failed (%v); falling back to default stat\n", o.initErr)
++		return
++	}
++
++	statSisoEntriesByInode(o.outEntries)
++
++	changed := make([]watchmanSinceFile, 0)
++	for i := range o.sourceEntries {
++		if o.sourceEntries[i].changed {
++			if rel, ok := sisoRelPath(o.execRoot, o.sourceEntries[i].name); ok {
++				changed = append(changed, watchmanSinceFile{Name: rel, Exists: o.sourceEntries[i].exists})
++			}
++		}
++	}
++	for i := range o.outEntries {
++		if o.outEntries[i].changed {
++			if rel, ok := sisoRelPath(o.execRoot, o.outEntries[i].name); ok {
++				changed = append(changed, watchmanSinceFile{Name: rel, Exists: o.outEntries[i].exists})
++			}
++		}
++	}
++
++	reply := watchmanSinceReply{
++		Version: sisoWatchmanVersion,
++		Clock:   o.clock,
++		Files:   changed,
++	}
++	jsonBytes, err := json.Marshal(reply)
++	if err != nil {
++		ctx.Verbosef("siso watchman marshal failed: %v\n", err)
++		return
++	}
++	jsonBytes = append(jsonBytes, '\n')
++	if err := os.WriteFile(o.sincePath, jsonBytes, 0644); err != nil {
++		ctx.Verbosef("siso watchman state write failed: %v\n", err)
++		return
++	}
++
++	_ = saveSisoInodeCache(o.cachePath, o.sourceEntries, o.outEntries)
++
++	o.readyEnv = map[string]string{
++		"SISO_FSMONITOR":     o.watchBin,
++		sisoWatchmanEnvRoot:  o.execRoot,
++		sisoWatchmanEnvClock: o.clock,
++		sisoWatchmanEnvPrev:  o.prevClock,
++		sisoWatchmanEnvState: o.sincePath,
++	}
++	setActiveSisoOptimizer(o)
++	ctx.Verbosef("Prepared siso fsmonitor (%d entries, %d changed, prevClock=%q) in %v\n",
++		len(o.sourceEntries)+len(o.outEntries), len(changed), o.prevClock, time.Since(start))
++}
++
++func (o *SisoStartupOptimizer) ensureWatchmanSymlink(config Config) error {
++	if err := os.MkdirAll(o.watchDir, 0755); err != nil {
++		return err
++	}
++	soongUIBin, err := filepath.Abs(filepath.Join(config.OutDir(), "soong_ui"))
++	if err != nil {
++		return err
++	}
++	if _, err := os.Stat(soongUIBin); err != nil {
++		// Fall back to current executable if running from custom path.
++		exe, exeErr := os.Executable()
++		if exeErr != nil {
++			return err
++		}
++		soongUIBin = exe
++	}
++	relTarget, err := filepath.Rel(o.watchDir, soongUIBin)
++	if err != nil {
++		relTarget = soongUIBin
++	}
++	if cur, err := os.Readlink(o.watchBin); err == nil && cur == relTarget {
++		return nil
++	}
++	_ = os.Remove(o.watchBin)
++	return os.Symlink(relTarget, o.watchBin)
++}
++
++func sisoRelPath(execRoot, full string) (string, bool) {
++	rel, err := filepath.Rel(execRoot, full)
++	if err != nil || rel == "." || rel == "" {
++		return "", false
++	}
++	return filepath.ToSlash(rel), true
++}
++
++func statSisoEntriesByInode(entries []sisoStateEntry) {
++	if len(entries) == 0 {
++		return
++	}
++	order := make([]int, len(entries))
++	for i := range order {
++		order[i] = i
++	}
++	slices.SortFunc(order, func(a, b int) int {
++		ia, ib := entries[a].ino, entries[b].ino
++		if ia < ib {
++			return -1
++		}
++		if ia > ib {
++			return 1
++		}
++		return strings.Compare(entries[a].name, entries[b].name)
++	})
++
++	workers := runtime.NumCPU()
++	if workers > 32 {
++		workers = 32
++	}
++	if workers > len(order) {
++		workers = len(order)
++	}
++	var next atomic.Int64
++	next.Store(-1)
++	var wg sync.WaitGroup
++	for range workers {
++		wg.Add(1)
++		go func() {
++			defer wg.Done()
++			for {
++				k := int(next.Add(1))
++				if k >= len(order) {
++					return
++				}
++				idx := order[k]
++				statAndCompareSisoEntry(&entries[idx])
++			}
++		}()
++	}
++	wg.Wait()
++}
++
++func ensureNinjaDigests(files []string) {
++	type fileItem struct {
++		path string
++		size int64
++		mt   int64
++		ino  uint64
++	}
++	var stale []fileItem
++	for _, p := range files {
++		if p == "" {
++			continue
++		}
++		sz, mt, ino, ok := statRegularFileMeta(p)
++		if !ok || sz <= 0 {
++			continue
++		}
++		wantMeta := fmt.Sprintf("%d:%d", mt, sz)
++		if gotMeta, gotHash, ok := getSisoDigestXattr(p); ok && gotMeta == wantMeta && len(gotHash) == 64 {
++			continue
++		}
++		stale = append(stale, fileItem{path: p, size: sz, mt: mt, ino: ino})
++	}
++	if len(stale) == 0 {
++		return
++	}
++	slices.SortFunc(stale, func(a, b fileItem) int {
++		if a.ino < b.ino {
++			return -1
++		}
++		if a.ino > b.ino {
++			return 1
++		}
++		return strings.Compare(a.path, b.path)
++	})
++
++	buf := make([]byte, 4*1024*1024)
++	for _, it := range stale {
++		wantMeta := fmt.Sprintf("%d:%d", it.mt, it.size)
++		if sum, err := hashFileSequential(it.path, it.size, buf); err == nil {
++			setSisoDigestXattr(it.path, wantMeta, sum)
++		}
++	}
++}
++
++func hashFileSequential(path string, size int64, buf []byte) (string, error) {
++	f, err := os.Open(path)
++	if err != nil {
++		return "", err
++	}
++	defer f.Close()
++	adviseSequential(f, size)
++	h := sha256.New()
++	for {
++		n, rerr := f.Read(buf)
++		if n > 0 {
++			h.Write(buf[:n])
++		}
++		if rerr == io.EOF {
++			break
++		}
++		if rerr != nil {
++			return "", rerr
++		}
++	}
++	return hex.EncodeToString(h.Sum(nil)), nil
++}
++
++func loadSisoInodeCache(path string) map[string]uint64 {
++	data, err := os.ReadFile(path)
++	if err != nil || len(data) < 12 || string(data[:8]) != sisoInodeCacheMagic {
++		return nil
++	}
++	count := int(binary.LittleEndian.Uint32(data[8:12]))
++	m := make(map[string]uint64, count)
++	pos := 12
++	for range count {
++		if pos+10 > len(data) {
++			break
++		}
++		ino := binary.LittleEndian.Uint64(data[pos : pos+8])
++		plen := int(binary.LittleEndian.Uint16(data[pos+8 : pos+10]))
++		pos += 10
++		if pos+plen > len(data) {
++			break
++		}
++		m[string(data[pos:pos+plen])] = ino
++		pos += plen
++	}
++	return m
++}
++
++func saveSisoInodeCache(path string, slicesList ...[]sisoStateEntry) error {
++	total := 0
++	for _, s := range slicesList {
++		total += len(s)
++	}
++	tmp := path + ".tmp"
++	f, err := os.Create(tmp)
++	if err != nil {
++		return err
++	}
++	bw := bufio.NewWriterSize(f, 256*1024)
++	_, _ = bw.WriteString(sisoInodeCacheMagic)
++	var hdr [10]byte
++	// Count entries with valid inodes and <= 65535-byte path.
++	valid := uint32(0)
++	for _, s := range slicesList {
++		for i := range s {
++			if s[i].ino != 0 && len(s[i].name) <= 65535 {
++				valid++
++			}
++		}
++	}
++	binary.LittleEndian.PutUint32(hdr[:4], valid)
++	_, _ = bw.Write(hdr[:4])
++	for _, s := range slicesList {
++		for i := range s {
++			if s[i].ino == 0 || len(s[i].name) > 65535 {
++				continue
++			}
++			binary.LittleEndian.PutUint64(hdr[:8], s[i].ino)
++			binary.LittleEndian.PutUint16(hdr[8:10], uint16(len(s[i].name)))
++			_, _ = bw.Write(hdr[:10])
++			_, _ = bw.WriteString(s[i].name)
++		}
++	}
++	if err := bw.Flush(); err != nil {
++		f.Close()
++		os.Remove(tmp)
++		return err
++	}
++	if err := f.Close(); err != nil {
++		os.Remove(tmp)
++		return err
++	}
++	return os.Rename(tmp, path)
++}
++
++func readProtoVarint(b []byte, pos int) (uint64, int, error) {
++	var x uint64
++	var s uint
++	for i := range 10 {
++		if pos+i >= len(b) {
++			return 0, pos, io.ErrUnexpectedEOF
++		}
++		c := b[pos+i]
++		x |= uint64(c&0x7f) << s
++		if c < 0x80 {
++			return x, pos + i + 1, nil
++		}
++		s += 7
++	}
++	return 0, pos, errors.New("varint overflow")
++}
++
++func skipProtoField(b []byte, pos int, wtype uint64) (int, error) {
++	switch wtype {
++	case 0:
++		_, npos, err := readProtoVarint(b, pos)
++		return npos, err
++	case 1:
++		if pos+8 > len(b) {
++			return pos, io.ErrUnexpectedEOF
++		}
++		return pos + 8, nil
++	case 2:
++		l, npos, err := readProtoVarint(b, pos)
++		if err != nil || l > uint64(len(b)-npos) {
++			return pos, io.ErrUnexpectedEOF
++		}
++		return npos + int(l), nil
++	case 5:
++		if pos+4 > len(b) {
++			return pos, io.ErrUnexpectedEOF
++		}
++		return pos + 4, nil
++	default:
++		return pos, fmt.Errorf("unsupported protobuf wire type %d", wtype)
++	}
++}
++
++// parseSisoStateWire parses Siso's hashfs.proto.State message directly from wire format.
++func parseSisoStateWire(data []byte) ([]sisoStateEntry, string, error) {
++	entries := make([]sisoStateEntry, 0, len(data)/256)
++	var lastChecked string
++	pos := 0
++	for pos < len(data) {
++		tag, npos, err := readProtoVarint(data, pos)
++		if err != nil {
++			return nil, "", err
++		}
++		pos = npos
++		field, wtype := tag>>3, tag&7
++		if wtype == 2 && (field == 1 || field == 2) {
++			l, npos, err := readProtoVarint(data, pos)
++			if err != nil || l > uint64(len(data)-npos) {
++				return nil, "", io.ErrUnexpectedEOF
++			}
++			end := npos + int(l)
++			if field == 2 {
++				lastChecked = string(data[npos:end])
++			} else {
++				e, err := parseSisoEntryWire(data[npos:end])
++				if err != nil {
++					return nil, "", err
++				}
++				if e.name != "" {
++					entries = append(entries, e)
++				}
++			}
++			pos = end
++			continue
++		}
++		pos, err = skipProtoField(data, pos, wtype)
++		if err != nil {
++			return nil, "", err
++		}
++	}
++	return entries, lastChecked, nil
++}
++
++func parseSisoEntryWire(buf []byte) (sisoStateEntry, error) {
++	var e sisoStateEntry
++	pos := 0
++	for pos < len(buf) {
++		tag, npos, err := readProtoVarint(buf, pos)
++		if err != nil {
++			return e, err
++		}
++		pos = npos
++		field, wtype := tag>>3, tag&7
++		switch {
++		case field == 1 && wtype == 2: // FileID id
++			l, npos, err := readProtoVarint(buf, pos)
++			if err != nil || l > uint64(len(buf)-npos) {
++				return e, io.ErrUnexpectedEOF
++			}
++			sub := buf[npos : npos+int(l)]
++			pos = npos + int(l)
++			sp := 0
++			for sp < len(sub) {
++				st, sn, err := readProtoVarint(sub, sp)
++				if err != nil {
++					return e, err
++				}
++				sp = sn
++				if st>>3 == 1 && st&7 == 0 {
++					v, sn2, err := readProtoVarint(sub, sp)
++					if err != nil {
++						return e, err
++					}
++					e.mtime = int64(v)
++					sp = sn2
++				} else {
++					sp, err = skipProtoField(sub, sp, st&7)
++					if err != nil {
++						return e, err
++					}
++				}
++			}
++		case field == 2 && wtype == 2: // string name
++			l, npos, err := readProtoVarint(buf, pos)
++			if err != nil || l > uint64(len(buf)-npos) {
++				return e, io.ErrUnexpectedEOF
++			}
++			e.name = filepath.ToSlash(string(buf[npos : npos+int(l)]))
++			pos = npos + int(l)
++		case field == 3 && wtype == 2: // Digest digest
++			l, npos, err := readProtoVarint(buf, pos)
++			if err != nil || l > uint64(len(buf)-npos) {
++				return e, io.ErrUnexpectedEOF
++			}
++			sub := buf[npos : npos+int(l)]
++			pos = npos + int(l)
++			sp := 0
++			for sp < len(sub) {
++				st, sn, err := readProtoVarint(sub, sp)
++				if err != nil {
++					return e, err
++				}
++				sp = sn
++				switch {
++				case st>>3 == 1 && st&7 == 2: // hash
++					hl, sn2, err := readProtoVarint(sub, sp)
++					if err != nil || hl > uint64(len(sub)-sn2) {
++						return e, io.ErrUnexpectedEOF
++					}
++					if hl > 0 {
++						e.hasDigest = true
++					}
++					sp = sn2 + int(hl)
++				case st>>3 == 2 && st&7 == 0: // size_bytes
++					sv, sn2, err := readProtoVarint(sub, sp)
++					if err != nil {
++						return e, err
++					}
++					e.size = int64(sv)
++					if e.size != 0 {
++						e.hasDigest = true
++					}
++					sp = sn2
++				default:
++					sp, err = skipProtoField(sub, sp, st&7)
++					if err != nil {
++						return e, err
++					}
++				}
++			}
++		case field == 4 && wtype == 0: // bool is_executable
++			v, npos, err := readProtoVarint(buf, pos)
++			if err != nil {
++				return e, err
++			}
++			e.isExec = v != 0
++			pos = npos
++		case field == 5 && wtype == 2: // string target (symlink)
++			l, npos, err := readProtoVarint(buf, pos)
++			if err != nil || l > uint64(len(buf)-npos) {
++				return e, io.ErrUnexpectedEOF
++			}
++			e.target = string(buf[npos : npos+int(l)])
++			pos = npos + int(l)
++		default:
++			pos, err = skipProtoField(buf, pos, wtype)
++			if err != nil {
++				return e, err
++			}
++		}
++	}
++	return e, nil
++}
++
++func hasExplicitBatchArg(args []string) bool {
++	for _, a := range args {
++		if a == "-batch" || a == "--batch" || strings.HasPrefix(a, "-batch=") || strings.HasPrefix(a, "--batch=") {
++			return true
++		}
++	}
++	return false
++}
+diff --git a/ui/build/siso_fsmonitor_darwin.go b/ui/build/siso_fsmonitor_darwin.go
+new file mode 100644
+index 0000000..90c6180
+--- /dev/null
++++ b/ui/build/siso_fsmonitor_darwin.go
+@@ -0,0 +1,38 @@
++// Copyright 2026 Google Inc. All rights reserved.
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//     http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++package build
++
++import "os"
++
++func sisoPlatformSupported() bool {
++	return false
++}
++
++func statAndCompareSisoEntry(e *sisoStateEntry) {
++	e.changed = true
++	e.exists = true
++}
++
++func statRegularFileMeta(path string) (size int64, mtime int64, ino uint64, ok bool) {
++	return 0, 0, 0, false
++}
++
++func getSisoDigestXattr(path string) (meta string, hash string, ok bool) {
++	return "", "", false
++}
++
++func setSisoDigestXattr(path, meta, hash string) {}
++
++func adviseSequential(f *os.File, size int64) {}
+diff --git a/ui/build/siso_fsmonitor_linux.go b/ui/build/siso_fsmonitor_linux.go
+new file mode 100644
+index 0000000..8ab15db
+--- /dev/null
++++ b/ui/build/siso_fsmonitor_linux.go
+@@ -0,0 +1,93 @@
++// Copyright 2026 Google Inc. All rights reserved.
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//     http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++package build
++
++import (
++	"os"
++	"syscall"
++)
++
++const linuxFadvSequential = 2
++
++func sisoPlatformSupported() bool {
++	return true
++}
++
++func statAndCompareSisoEntry(e *sisoStateEntry) {
++	var st syscall.Stat_t
++	err := syscall.Lstat(e.name, &st)
++	if err != nil {
++		e.changed = true
++		e.exists = err != syscall.ENOENT && err != syscall.ENOTDIR
++		return
++	}
++	e.exists = true
++	e.ino = st.Ino
++	mt := st.Mtim.Sec*1e9 + st.Mtim.Nsec
++	ftype := st.Mode & syscall.S_IFMT
++
++	switch {
++	case e.hasDigest:
++		if ftype != syscall.S_IFREG || mt != e.mtime || st.Size != e.size || ((st.Mode&0111 != 0) != e.isExec) {
++			e.changed = true
++		}
++	case e.target != "":
++		// Siso calls os.Readlink on every symlink entry in initSymlink and treats
++		// disk mtime <= recorded state mtime as entryEqLocal when the target matches.
++		if ftype != syscall.S_IFLNK || mt > e.mtime {
++			e.changed = true
++		}
++	default:
++		if ftype != syscall.S_IFDIR || mt != e.mtime {
++			e.changed = true
++		}
++	}
++}
++
++func statRegularFileMeta(path string) (size int64, mtime int64, ino uint64, ok bool) {
++	var st syscall.Stat_t
++	if err := syscall.Lstat(path, &st); err != nil {
++		return 0, 0, 0, false
++	}
++	if st.Mode&syscall.S_IFMT != syscall.S_IFREG {
++		return 0, 0, 0, false
++	}
++	return st.Size, st.Mtim.Sec*1e9 + st.Mtim.Nsec, st.Ino, true
++}
++
++func getSisoDigestXattr(path string) (meta string, hash string, ok bool) {
++	var mbuf [64]byte
++	mn, err := syscall.Getxattr(path, sisoDigestMetaXattrName, mbuf[:])
++	if err != nil || mn <= 0 {
++		return "", "", false
++	}
++	var hbuf [128]byte
++	hn, err := syscall.Getxattr(path, sisoDigestXattrName, hbuf[:])
++	if err != nil || hn <= 0 {
++		return "", "", false
++	}
++	return string(mbuf[:mn]), string(hbuf[:hn]), true
++}
++
++func setSisoDigestXattr(path, meta, hash string) {
++	if err := syscall.Setxattr(path, sisoDigestXattrName, []byte(hash), 0); err != nil {
++		return
++	}
++	_ = syscall.Setxattr(path, sisoDigestMetaXattrName, []byte(meta), 0)
++}
++
++func adviseSequential(f *os.File, size int64) {
++	_, _, _ = syscall.Syscall6(syscall.SYS_FADVISE64, f.Fd(), 0, uintptr(size), uintptr(linuxFadvSequential), 0, 0)
++}
+diff --git a/ui/build/siso_fsmonitor_test.go b/ui/build/siso_fsmonitor_test.go
+new file mode 100644
+index 0000000..83c190c
+--- /dev/null
++++ b/ui/build/siso_fsmonitor_test.go
+@@ -0,0 +1,155 @@
++// Copyright 2026 Google Inc. All rights reserved.
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//     http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++package build
++
++import (
++	"encoding/binary"
++	"os"
++	"path/filepath"
++	"testing"
++	"time"
++)
++
++func appendProtoVarint(dst []byte, v uint64) []byte {
++	var buf [10]byte
++	n := binary.PutUvarint(buf[:], v)
++	return append(dst, buf[:n]...)
++}
++
++func appendProtoBytes(dst []byte, field uint64, val []byte) []byte {
++	dst = appendProtoVarint(dst, (field<<3)|2)
++	dst = appendProtoVarint(dst, uint64(len(val)))
++	return append(dst, val...)
++}
++
++func appendProtoUvarintField(dst []byte, field uint64, val uint64) []byte {
++	dst = appendProtoVarint(dst, (field<<3)|0)
++	return appendProtoVarint(dst, val)
++}
++
++func buildTestEntryProto(name string, mtime int64, hash string, size int64, isExec bool, target string) []byte {
++	var id []byte
++	id = appendProtoUvarintField(id, 1, uint64(mtime))
++
++	var ent []byte
++	ent = appendProtoBytes(ent, 1, id)
++	ent = appendProtoBytes(ent, 2, []byte(name))
++	if hash != "" || size > 0 {
++		var dg []byte
++		if hash != "" {
++			dg = appendProtoBytes(dg, 1, []byte(hash))
++		}
++		if size != 0 {
++			dg = appendProtoUvarintField(dg, 2, uint64(size))
++		}
++		ent = appendProtoBytes(ent, 3, dg)
++	}
++	if isExec {
++		ent = appendProtoUvarintField(ent, 4, 1)
++	}
++	if target != "" {
++		ent = appendProtoBytes(ent, 5, []byte(target))
++	}
++	return ent
++}
++
++func TestParseSisoStateWireAndDiff(t *testing.T) {
++	dir := t.TempDir()
++	unchangedFile := filepath.Join(dir, "a.txt")
++	modifiedFile := filepath.Join(dir, "b.txt")
++	deletedFile := filepath.Join(dir, "deleted.txt")
++	symlinkFile := filepath.Join(dir, "link")
++
++	if err := os.WriteFile(unchangedFile, []byte("hello"), 0644); err != nil {
++		t.Fatal(err)
++	}
++	if err := os.WriteFile(modifiedFile, []byte("world!"), 0644); err != nil {
++		t.Fatal(err)
++	}
++	if err := os.Symlink("a.txt", symlinkFile); err != nil {
++		t.Fatal(err)
++	}
++
++	stA, err := os.Lstat(unchangedFile)
++	if err != nil {
++		t.Fatal(err)
++	}
++	stLink, err := os.Lstat(symlinkFile)
++	if err != nil {
++		t.Fatal(err)
++	}
++
++	var state []byte
++	state = appendProtoBytes(state, 1, buildTestEntryProto(unchangedFile, stA.ModTime().UnixNano(), "abc", 5, false, ""))
++	state = appendProtoBytes(state, 1, buildTestEntryProto(modifiedFile, stA.ModTime().UnixNano()-int64(time.Second), "def", 5, false, ""))
++	state = appendProtoBytes(state, 1, buildTestEntryProto(deletedFile, stA.ModTime().UnixNano(), "ghi", 3, false, ""))
++	// Symlink with state mtime slightly after disk symlink mtime should be considered unchanged.
++	state = appendProtoBytes(state, 1, buildTestEntryProto(symlinkFile, stLink.ModTime().UnixNano()+int64(time.Millisecond), "", 0, false, "a.txt"))
++	state = appendProtoBytes(state, 2, []byte("c:123:456"))
++	state = appendProtoBytes(state, 3, appendProtoBytes(nil, 1, []byte("emu_img_zip")))
++
++	entries, lastChecked, err := parseSisoStateWire(state)
++	if err != nil {
++		t.Fatalf("parseSisoStateWire failed: %v", err)
++	}
++	if lastChecked != "c:123:456" {
++		t.Fatalf("unexpected lastChecked=%q", lastChecked)
++	}
++	if len(entries) != 4 {
++		t.Fatalf("expected 4 entries, got %d", len(entries))
++	}
++
++	if !sisoPlatformSupported() {
++		return
++	}
++
++	statSisoEntriesByInode(entries)
++	byName := map[string]sisoStateEntry{}
++	for _, e := range entries {
++		byName[e.name] = e
++	}
++	if byName[unchangedFile].changed {
++		t.Errorf("expected unchangedFile to be unchanged")
++	}
++	if !byName[modifiedFile].changed || !byName[modifiedFile].exists {
++		t.Errorf("expected modifiedFile changed=true exists=true, got %+v", byName[modifiedFile])
++	}
++	if !byName[deletedFile].changed || byName[deletedFile].exists {
++		t.Errorf("expected deletedFile changed=true exists=false, got %+v", byName[deletedFile])
++	}
++	if byName[symlinkFile].changed {
++		t.Errorf("expected symlinkFile with state mtime >= disk mtime to be unchanged")
++	}
++
++	cachePath := filepath.Join(dir, sisoInodeCacheFileName)
++	if err := saveSisoInodeCache(cachePath, entries); err != nil {
++		t.Fatalf("saveSisoInodeCache failed: %v", err)
++	}
++	loaded := loadSisoInodeCache(cachePath)
++	if loaded[unchangedFile] == 0 || loaded[unchangedFile] != byName[unchangedFile].ino {
++		t.Errorf("inode cache roundtrip mismatch: got %d want %d", loaded[unchangedFile], byName[unchangedFile].ino)
++	}
++}
++
++func TestSisoRelPathOutsideRoot(t *testing.T) {
++	rel, ok := sisoRelPath("/mnt/work/rom/lineage", "/home/user/.keys/bluetooth.pk8")
++	if !ok {
++		t.Fatal("expected sisoRelPath to succeed for path outside root")
++	}
++	joined := filepath.Clean(filepath.Join("/mnt/work/rom/lineage", rel))
++	if joined != "/home/user/.keys/bluetooth.pk8" {
++		t.Fatalf("joined=%q", joined)
++	}
++}
